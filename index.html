@@ -736,7 +736,7 @@
 <script src="config.js"></script>
 <script>
 /* ===== VERSAO — ponto unico de verdade. Alterar SO aqui. ===== */
-var APP_VERSION = '3.18';
+var APP_VERSION = '3.19';
 var APP_BUILD   = '2026-12-16';
 
 /* As chaves do Supabase ficam no arquivo separado config.js (no mesmo diretório).
@@ -959,6 +959,12 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
   // ativo (em campo) | afastado (INSS: fora do DDS/férias, mas conta na folha/quadro) | desligado (fora de tudo)
   function isDesligado(r){ return r.status==='desligado'; }
   function isAfastado(r){ return r.status==='afastado'; }
+  /* Codigo (matricula) limpo: tira espacos, &nbsp; e caracteres invisiveis colados
+     do Excel/WhatsApp. Um espaco escondido ja fez o mesmo colaborador sair em duas
+     linhas na apuracao de beneficios (V 3.19). */
+  function limpaCod(v){ return String(v==null?'':v).replace(/[\s​-‍﻿]/g,''); }
+  /* chave de cruzamento com o espelho: limpo e com 6 digitos */
+  function chaveMat(v){ var c=limpaCod(v); return c ? c.padStart(6,'0') : ''; }
   function noQuadro(r){ return r.status!=='desligado'; }          // entra no quadro/folha
   function emCampo(r){ return r.status!=='desligado' && r.status!=='afastado'; } // entra no DDS/férias
   const SIT_META={ ativo:{label:'Ativo',cls:'sit-on'}, afastado:{label:'Afastado',cls:'sit-afa'}, desligado:{label:'Desligado',cls:'sit-off'} };
@@ -1198,6 +1204,7 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     let v = rawVal;
     if(f==='salario'){ v = (rawVal===''||rawVal==null)?null:rawVal; }
     else if(DATE_FIELDS.includes(f)){ v = rawVal||null; }
+    else if(f==='codigo'){ v = limpaCod(rawVal); }
     const antes=r[f];
     if(String(antes==null?'':antes)===String(v==null?'':v)) return false; // nada mudou
     r[f]=v;
@@ -1520,7 +1527,7 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
       if(!nome) continue;
       if(/^\d+$/.test(nome)) continue; // skip stray numeric rows
       const rec={};
-      if('codigo' in map) rec.codigo=(r[map.codigo]||'').toString().trim();
+      if('codigo' in map) rec.codigo=limpaCod(r[map.codigo]);
       rec.nome=nome.replace(/\s+/g,' ').trim();
       if('funcao' in map) rec.funcao=(r[map.funcao]||'').toString().trim();
       if('admissao' in map) rec.admissao=toISO(r[map.admissao]);
@@ -1540,8 +1547,12 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
       const key=normName(rec.nome);
       // 1º tenta casar pelo código (matrícula) — mais confiável; depois pelo nome
       let ex=null;
-      const codKey=(rec.codigo||'').toString().replace(/^0+/,'').trim();
-      if(codKey){ ex=rows.find(r=>(r.codigo||'').toString().replace(/^0+/,'').trim()===codKey); }
+      const codKey=limpaCod(rec.codigo).replace(/^0+/,'');
+      if(codKey){
+        // com ficha duplicada, prefere a que nao esta desligada (senao reativaria a duplicata)
+        const achados=rows.filter(r=>limpaCod(r.codigo).replace(/^0+/,'')===codKey);
+        ex=achados.find(r=>!isDesligado(r)) || achados[0] || null;
+      }
       if(!ex && key){ ex=rows.find(r=>normName(r.nome)===key); }
       if(!ex && key){ const ak=normKey(rec.nome); ex=rows.find(r=>normKey(r.nome)===ak); }
       if(!ex && !key) return;
@@ -2449,7 +2460,7 @@ async function benefProcessaPdf(file){
      abono gerencial, mas o RH nao paga beneficio. Zera e registra pendencia. */
   var afastados={};
   (typeof rows!=='undefined' ? rows : []).forEach(function(r){
-    if(isAfastado(r) && r.codigo) afastados[String(r.codigo).padStart(6,'0')]=r.nome||'';
+    if(isAfastado(r) && chaveMat(r.codigo)) afastados[chaveMat(r.codigo)]=r.nome||'';
   });
 
   var blocos = txt.split('Relatório de Ponto');
@@ -2538,7 +2549,7 @@ async function benefProcessaPdf(file){
   var ativos = cruza ? (typeof rows!=='undefined' ? rows : []).filter(function(r){
     return !isDesligado(r);
   }) : [];
-  var porMat={}; ativos.forEach(function(r){ if(r.codigo) porMat[String(r.codigo).padStart(6,'0')]=r; });
+  var porMat={}; ativos.forEach(function(r){ var k=chaveMat(r.codigo); if(k) porMat[k]=r; });
 
   linhas.forEach(function(l){
     if(cruza && !porMat[l.matricula]){
@@ -2570,7 +2581,7 @@ async function benefProcessaPdf(file){
   });
 
   ativos.forEach(function(r){
-    var mat = r.codigo ? String(r.codigo).padStart(6,'0') : null;
+    var mat = chaveMat(r.codigo) || null;
     if(mat && !vistos[mat]){
       /* sem espelho no periodo = nao estava no contrato na epoca.
          Entra na planilha com 0 dias (visivel que foi conferido), nunca com a base. */
