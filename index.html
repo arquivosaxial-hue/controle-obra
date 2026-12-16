@@ -539,7 +539,7 @@
       </div>
       <p class="hint">
         Período de apuração: dia 16 até dia 15 do mês seguinte. Dia útil trabalhado não gera nada
-        (já foi pago no mês anterior). Atestado em sábado/domingo (<b>AFS</b>) não desconta.
+        (já foi pago no mês anterior). Atestado em sábado, domingo ou feriado (<b>AFS</b>) não desconta.
         Licença acima de 15 dias no período vira <b>INSS</b> e zera o benefício.
         Feriado trabalhado (<b>FR</b>) não é detectável pelo espelho — marque manualmente se houver.
         <br><b>Adicional de 3h (janta):</b> em dia útil vale a hora extra a partir do limiar acima;
@@ -736,7 +736,7 @@
 <script src="config.js"></script>
 <script>
 /* ===== VERSAO — ponto unico de verdade. Alterar SO aqui. ===== */
-var APP_VERSION = '3.19';
+var APP_VERSION = '3.20';
 var APP_BUILD   = '2026-12-16';
 
 /* As chaves do Supabase ficam no arquivo separado config.js (no mesmo diretório).
@@ -2303,9 +2303,13 @@ function benefEhCompensacao(r){
 function benefCodigo(dow, resto, licDias, ehFeriado){
   var r = (resto||'').toUpperCase();
   var fds = (dow==='sáb'||dow==='sab'||dow==='dom');
+  /* atestado/licenca em dia que nao e' util (sab, dom ou feriado informado) = AFS,
+     nao desconta: os dias uteis do mes ja excluem o feriado, entao 'A' ali
+     descontaria um dia que nunca entrou na base (V 3.20). */
+  var naoUtil = fds || !!ehFeriado;
   if(r.indexOf('LICEN')>=0){
     if(licDias>15) return 'IN';
-    return fds ? 'AFS' : 'A';
+    return naoUtil ? 'AFS' : 'A';
   }
   /* atestado de comparecimento (motivo 000025): justifica chegar tarde ou sair
      cedo. Se o colaborador compareceu — ha horas trabalhadas na linha — o dia
@@ -2313,7 +2317,7 @@ function benefCodigo(dow, resto, licDias, ehFeriado){
      comum. Nao confundir com LICENCA MEDICA, tratada acima. */
   if(r.indexOf('ATESTADO')>=0){
     if(benefTrabalhou(resto)) return '';
-    return fds ? 'AFS' : 'A';
+    return naoUtil ? 'AFS' : 'A';
   }
   if(r.indexOf('FÉRIAS')>=0 || r.indexOf('FERIAS')>=0) return 'FE';
   /* COMPENSACAO (motivo 000009): troca de dia, nao trabalho a mais nem ausencia.
@@ -2974,7 +2978,7 @@ async function benefGerarXlsx(){
       ' a '+c.periodo_fim.split('-').reverse().join('/')+
       (benefState.arquivo.emitido?', emitido em '+benefState.arquivo.emitido:'')+'.'],
     ['• Licenças médicas com mais de 15 dias no período foram classificadas como IN (afastamento INSS).'],
-    ['• Licenças médicas em sábado ou domingo foram classificadas como AFS e não geram desconto.'],
+    ['• Atestados e licenças médicas em sábado, domingo ou feriado foram classificados como AFS e não geram desconto.'],
     ['• Motivos 000023 (exame periódico) e 000030 (exame troca de função) do Wponto foram classificados como E.'],
     ['• Horas abonadas (motivo 000013 – abono gerencial) não geram desconto, conforme orientação.'],
     ['• Atestado de comparecimento (motivo 000025): se o colaborador compareceu no dia, não desconta; se não compareceu, entra como atestado (A).'],
