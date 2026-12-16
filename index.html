@@ -183,7 +183,10 @@
   .saved-flash.show{ opacity:1; transform:translateY(0) }
   .ver-badge{ position:fixed; bottom:10px; left:12px; font-size:.7rem; color:var(--muted);
     background:rgba(255,255,255,.82); padding:3px 8px; border-radius:6px;
-    letter-spacing:.02em; pointer-events:none; z-index:40; user-select:none }
+    letter-spacing:.02em; z-index:40; user-select:none; cursor:pointer;
+    border:1px solid transparent; transition:border-color .15s, color .15s }
+  .ver-badge:hover{ color:var(--ink,#111); border-color:var(--muted) }
+  .ver-badge.novo{ color:#fff; background:#0b6b4f; font-weight:bold }
   .authbar{ display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:18px 0 0 }
   .login-form{ display:flex; align-items:center; gap:8px; flex-wrap:wrap }
   .login-form .lock{ font-style:normal }
@@ -539,6 +542,8 @@
         (já foi pago no mês anterior). Atestado em sábado/domingo (<b>AFS</b>) não desconta.
         Licença acima de 15 dias no período vira <b>INSS</b> e zera o benefício.
         Feriado trabalhado (<b>FR</b>) não é detectável pelo espelho — marque manualmente se houver.
+        <br><b>Adicional de 3h (janta):</b> em dia útil vale a hora extra a partir do limiar acima;
+        em <b>feriado, sábado ou domingo</b> vale ter <b>11h ou mais trabalhadas</b> no dia — a mesma ideia da sexta: entrou 07:30, ficou até 19:30 ou mais (com 1h de almoço).
       </p>
     </div>
 
@@ -625,12 +630,32 @@
         </div>
 
         <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px;align-items:center">
-          <button class="btn btn-amber" id="autGerar">🖨 Gerar formulário</button>
+          <button class="btn btn-amber" id="autAdd">➕ Adicionar à fila</button>
+          <button class="btn btn-ghost" id="autGerar">🖨 Imprimir só este</button>
           <button class="btn btn-ghost" id="autLimpar">Limpar campos</button>
           <span id="autMsg" style="font-size:.85rem"></span>
         </div>
       </div>
-      <p class="hint">Nada é gravado no banco — o formulário é gerado na hora, no seu navegador. Cada folha traz um formulário, ocupando a metade de cima da página.</p>
+
+      <div class="card" id="autFilaCard" style="margin-top:14px">
+        <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between">
+          <b id="autFilaTit">Fila de impressão (0)</b>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+            <label style="font-size:.85rem;color:var(--muted)">Por folha:
+              <select id="autPorFolha" style="margin-left:4px">
+                <option value="2" selected>2 formulários</option>
+                <option value="3">3 formulários</option>
+              </select>
+            </label>
+            <button class="btn btn-amber" id="autImprimir" disabled>🖨 Imprimir fila</button>
+            <button class="btn btn-ghost" id="autFilaLimpar">Esvaziar fila</button>
+          </div>
+        </div>
+        <div id="autFilaLista" style="margin-top:10px"></div>
+      </div>
+      <p class="hint">Nada é gravado no banco — os formulários são gerados na hora, no seu navegador.
+      A fila fica guardada só neste computador e sobrevive a recarregar a página, mas não acompanha você em outro aparelho.
+      Entre um formulário e outro sai uma linha tracejada para cortar.</p>
     </div>
 
     <div id="view-historico" style="display:none">
@@ -711,8 +736,8 @@
 <script src="config.js"></script>
 <script>
 /* ===== VERSAO — ponto unico de verdade. Alterar SO aqui. ===== */
-var APP_VERSION = '3.16';
-var APP_BUILD   = '2026-08-19';
+var APP_VERSION = '3.18';
+var APP_BUILD   = '2026-12-16';
 
 /* As chaves do Supabase ficam no arquivo separado config.js (no mesmo diretório).
    Você edita config.js UMA vez; ao trocar este HTML por uma versão nova,
@@ -2062,6 +2087,21 @@ var benefObra = 'igua';
    na mao. Sem isso, uma marcacao errada vira R$ 30,00 pagos indevidamente. */
 var BENEF_EXTRA_MAX = 360;
 
+/* ---------- adicional de 3h em FERIADO, SABADO ou DOMINGO ----------
+   No dia util o criterio e' a coluna Extra (>= limiar, 3h por padrao), porque
+   a jornada normal ja' esta paga. Em feriado/sabado/domingo isso nao serve: o
+   espelho lanca a jornada inteira de formas diferentes conforme a escala, e o
+   que o RH combinou segue a logica da sexta (07:30-16:30, ganha quem fica ate
+   19:30): entrou 07:30 e ficou ate 19:30 ou mais. Descontada 1h de almoco, sao
+   11h TRABALHADAS. Usa-se a coluna Trab. (ancora ja' provada) e nao os horarios
+   de batida, que mudariam de posicao conforme o layout. Com 11h ou mais, ganha a
+   janta. Por isso aqui o criterio e' a coluna Trab., nao a coluna Extra.
+   Teto de sanidade: acima de 20h nao e' jornada, e' marcacao furada (esqueceu
+   de bater a saida). O dia continua valendo como S/D/FR, mas nao gera o
+   adicional — sai na aba PENDENCIAS para conferir na mao. */
+var BENEF_FDS_MIN_TRAB = 660;   /* 11h00 trabalhadas (07:30-19:30 menos 1h de almoco) — vale a partir dela */
+var BENEF_TRAB_MAX     = 1200;  /* 20h00 — acima disso e' erro de marcacao */
+
 function benefTrocaObra(obra){
   if(!BENEF_OBRAS[obra] || obra===benefObra) return;
   if(benefProcessando || benefGravando || benefGerando){
@@ -2224,6 +2264,17 @@ function benefTrabalhou(resto){
   if(!campos||campos.length<3) return false;
   /* ultimo campo = horas trabalhadas; 00:00 significa que nao trabalhou */
   return campos[campos.length-1]!=='00:00';
+}
+
+/* Minutos TRABALHADOS no dia (coluna Trab., o ultimo hh:mm da linha).
+   Mesma ancora usada por benefTrabalhou — contando do fim, porque a coluna
+   Atr./Falta some em sabado e domingo e contar do inicio erraria o campo.
+   Devolve 0 quando a linha nao tem os tres campos minimos, nunca um palpite. */
+function benefTrabMin(resto){
+  var campos = (resto||'').match(/\b\d{1,3}:\d{2}\b/g);
+  if(!campos || campos.length<3) return 0;
+  var t = campos[campos.length-1].split(':');
+  return (+t[0])*60 + (+t[1]);
 }
 
 /* Detecta o dia de compensacao no espelho. Aceita tanto o motivo numerico
@@ -2436,12 +2487,24 @@ async function benefProcessaPdf(file){
       if(!cod && x[2].toUpperCase().indexOf('ATESTADO')>=0) atestComp.push(x[0]);
       var em=benefExtraMin(x[2]);
       var ehFds = (x[1]==='sáb'||x[1]==='sab'||x[1]==='dom');
+      var ehFer = !!feriados[iso];
       var absurdo = em > BENEF_EXTRA_MAX;
+      var tm = benefTrabMin(x[2]);
+      var trabAbsurdo = tm > BENEF_TRAB_MAX;
       if(em>=limiar && !ehFds && !absurdo) extras.push(iso);
+      /* ramo novo, somado ao de cima e nunca no lugar dele: feriado, sabado ou
+         domingo com 11h ou mais trabalhadas tambem ganha a janta. Fica como
+         'else if' so' para nao empilhar o mesmo dia duas vezes na lista. */
+      else if((ehFds||ehFer) && benefTrabalhou(x[2]) && tm >= BENEF_FDS_MIN_TRAB && !trabAbsurdo)
+        extras.push(iso);
       if(absurdo) suspeitos.push(x[0]+' — extra de '+Math.floor(em/60)+'h'+
         String(em%60).padStart(2,'0')+', acima do teto de '+
         Math.floor(BENEF_EXTRA_MAX/60)+'h. O dia continua valendo, mas não entrou '+
         'no adicional de 3h');
+      if(trabAbsurdo && (ehFds||ehFer)) suspeitos.push(x[0]+' — '+Math.floor(tm/60)+'h'+
+        String(tm%60).padStart(2,'0')+' trabalhadas, acima do teto de '+
+        Math.floor(BENEF_TRAB_MAX/60)+'h. O dia continua valendo, mas não entrou '+
+        'no adicional de 3h — confira a marcação');
       ocor.push({data:iso, codigo:cod||null, extra_minutos:em});
     });
 
@@ -2892,7 +2955,8 @@ async function benefGerarXlsx(){
     ['5. Conferir a aba PENDÊNCIAS antes de fechar.'],
     ['ABA "VR ADICIONAL 3H"'],
     ['Colaboradores que realizarem '+hExt+' horas extras ou mais em um mesmo DIA ÚTIL recebem R$ 30,00 adicionais no VR por dia.'],
-    ['Marcar X apenas no dia útil em que a condição foi atingida. Sábados, domingos e dias fora do período ficam bloqueados.'],
+    ['Em FERIADO, SÁBADO ou DOMINGO o critério segue a mesma lógica da sexta-feira (07:30 às 16:30, ganha quem fica até 19:30): vale o dia com 11h ou mais TRABALHADAS — por exemplo, entrou 07:30 e saiu 19:30 ou mais tarde, com 1h de almoço. Nesses dias a jornada inteira é extraordinária, então conta o tempo total trabalhado, e não a coluna de hora extra.'],
+    ['Marcar X no dia em que a condição foi atingida. Sábado e domingo ficam em bege e podem ser marcados; só os dias fora do período ficam bloqueados.'],
     ['O total de dias por colaborador é somado automaticamente na última coluna.'],
     [],['PREMISSAS ADOTADAS NO PREENCHIMENTO INICIAL'],
     ['• Base de dados: espelho de ponto Wponto, período '+c.periodo_inicio.split('-').reverse().join('/')+
@@ -2910,7 +2974,8 @@ async function benefGerarXlsx(){
     ['• Feriados informados: '+((c.feriados||'').split(',').filter(Boolean)
         .map(function(x){return x.split('-').reverse().join('/');}).join(', ')||'nenhum')+
       '. Feriado em dia útil trabalhado conta FR (+1); em sábado/domingo conta S/D, sem duplicar.'],
-    ['• Na aba VR ADICIONAL 3H foram marcados os dias úteis com '+hExt+'h ou mais de hora extra apurados no espelho do período.'],
+    ['• Na aba VR ADICIONAL 3H foram marcados os dias úteis com '+hExt+'h ou mais de hora extra apurados no espelho do período, e também os feriados, sábados e domingos com '+Math.floor(BENEF_FDS_MIN_TRAB/60)+'h ou mais trabalhadas no mesmo dia (ex.: 07:30 às 19:30 com 1h de almoço).'],
+    ['• Feriado, sábado ou domingo com mais de '+Math.floor(BENEF_TRAB_MAX/60)+'h trabalhadas foi tratado como erro de marcação: o dia vale como S/D/FR, mas não gera o adicional de 3h. Consta na aba PENDÊNCIAS para conferência.'],
     [],['ARQUIVO DE ORIGEM'],
     ['Nome: '+(benefState.arquivo.nome||'—')],
     ['Hash SHA-256 (16 primeiros): '+(benefState.arquivo.hash||'—')]];
@@ -2970,7 +3035,7 @@ async function benefGerarXlsx(){
     '&" a "&DAY(EDATE(CONTROLE!$C$2,1)-1)&"/"&MONTH(EDATE(CONTROLE!$C$2,1)-1)&"/"&YEAR(EDATE(CONTROLE!$C$2,1)-1)'+
     '&"   →   Benefício de referência: "&CHOOSE(MONTH(CONTROLE!$C$3),"'+MESES.join('","')+'")&"/"&YEAR(CONTROLE!$C$3)'};
   w4.getCell('A2').font=ARI(10,false,true);
-  w4.getCell('A3').value='Marque X apenas nos dias ÚTEIS em que o colaborador fez '+hExt+' horas extras ou mais. Sábados, domingos e dias fora do período ficam bloqueados (cinza).';
+  w4.getCell('A3').value='Marque X no dia ÚTIL em que o colaborador fez '+hExt+' horas extras ou mais, e também no FERIADO, SÁBADO ou DOMINGO em que ele trabalhou 11h ou mais (ex.: 07:30 às 19:30 com 1h de almoço). Sábado e domingo aparecem em bege — podem ser marcados. Só os dias fora do período ficam bloqueados (cinza escuro).';
   w4.getCell('A3').font=ARI(9,false,true,'FFC00000');
   w4.getCell('A4').value='Cada dia marcado equivale a R$ 30,00 adicionais no VR (valor conferido fora desta planilha).';
   w4.getCell('A4').font=ARI(9,false,true);
@@ -3024,9 +3089,18 @@ async function benefGerarXlsx(){
   var G4=CL(C0)+R0+':'+CL(C0+NS-1)+LAST;
   w4.addConditionalFormatting({ref:G4,rules:[{type:'cellIs',operator:'equal',
     formulae:['"X"'],style:{fill:FILL('FFC6E0B4')}}]});
+  /* cinza escuro = dia fora do periodo, nao existe e nao se marca.
+     ATENCAO: o fim de semana saiu daqui. Desde que feriado/sabado/domingo com
+     11h ou mais trabalhadas passou a valer janta, cinzar o fds dizia ao RH que
+     a celula estava travada — e a marcacao legitima deixaria de ser feita. */
   w4.addConditionalFormatting({ref:G4,rules:[{type:'expression',
-    formulae:['OR('+CL(C0)+'$'+HDR+'="",WEEKDAY('+CL(C0)+'$'+HDR+',2)>5)'],
+    formulae:[CL(C0)+'$'+HDR+'=""'],
     style:{fill:FILL('FF808080')}}]});
+  /* bege = sabado/domingo: continua visivel como dia diferente, mas marcavel.
+     Entra por ultimo de proposito — menor prioridade que o X verde. */
+  w4.addConditionalFormatting({ref:G4,rules:[{type:'expression',
+    formulae:['AND('+CL(C0)+'$'+HDR+'<>"",WEEKDAY('+CL(C0)+'$'+HDR+',2)>5)'],
+    style:{fill:FILL('FFF5E6C8')}}]});
 
   /* download */
   benefProg(90,'Gravando o arquivo...');
@@ -3082,6 +3156,17 @@ function autInit(){
 
   var g=$('autGerar');   if(g) g.addEventListener('click',autGerar);
   var l=$('autLimpar');  if(l) l.addEventListener('click',autLimpar);
+  var a=$('autAdd');        if(a) a.addEventListener('click',autAdicionar);
+  var ip=$('autImprimir');  if(ip) ip.addEventListener('click',autImprimirFila);
+  var ev=$('autFilaLimpar');if(ev) ev.addEventListener('click',autEsvaziar);
+  var pf=$('autPorFolha');  if(pf) pf.addEventListener('change',autFilaRender);
+  var fl=$('autFilaLista');
+  if(fl) fl.addEventListener('click',function(e){
+    var b=e.target.closest('[data-aut-rm]'); if(!b) return;
+    autRemover(+b.getAttribute('data-aut-rm'));
+  });
+  autFilaCarrega();
+  autFilaRender();
 }
 
 /* data local — nunca usar toISOString aqui (desloca para UTC) */
@@ -3167,35 +3252,102 @@ function autHora(v){
   return '<span class="bx">[ '+(t?autEsc(t):'&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;')+' ]</span>';
 }
 
-function autGerar(){
-  if(!canEdit()){ autMsg('Seu perfil não emite autorização. Fale com o administrador.',true); return; }
+/* ---------- coleta dos campos da tela ----------
+   Devolve um objeto simples (so' texto) para poder ir para a fila e ser
+   guardado no navegador. Nada de referencia a linha do cadastro aqui. */
+function autColeta(){
   var sel=$('autCol');
   var r=sel ? rows.filter(function(x){ return String(x.id)===String(sel.value); })[0] : null;
-  if(!r){ autMsg('Escolha o colaborador antes de gerar.',true); return; }
+  if(!r){ autMsg('Escolha o colaborador antes.',true); return null; }
+  return {
+    nome   : r.nome||'',
+    funcao : ($('autFuncao')&&$('autFuncao').value.trim()) || r.funcao || '',
+    setor  : ($('autSetor') && $('autSetor').value.trim()) || '',
+    solic  : ($('autSolic') && $('autSolic').value.trim()) || '',
+    dataBR : autDataBR($('autData')?$('autData').value:''),
+    desc   : ($('autDescTxt')&&$('autDescTxt').value.trim()) || '',
+    hSaida : ($('autHrSaida')&&$('autHrSaida').value) || '',
+    hCheg  : ($('autHrCheg') &&$('autHrCheg').value)  || '',
+    mot    : autVal('autMotivo'),
+    just   : autVal('autJust'),
+    ret    : autVal('autRet')
+  };
+}
 
-  var nome   = r.nome||'';
-  var funcao = ($('autFuncao')&&$('autFuncao').value.trim()) || r.funcao || '';
-  var setor  = ($('autSetor') && $('autSetor').value.trim()) || '';
-  var solic  = ($('autSolic') && $('autSolic').value.trim()) || '';
-  var dataBR = autDataBR($('autData')?$('autData').value:'');
-  var desc   = ($('autDescTxt')&&$('autDescTxt').value.trim()) || '';
-  var hSaida = ($('autHrSaida')&&$('autHrSaida').value) || '';
-  var hCheg  = ($('autHrCheg') &&$('autHrCheg').value)  || '';
-  var mot    = autVal('autMotivo');
-  var just   = autVal('autJust');
-  var ret    = autVal('autRet');
-
-  /* o logo ja esta no cabecalho da pagina — reaproveitado, sem duplicar o base64 */
+/* ---------- um formulario (so' o bloco, sem pagina em volta) ---------- */
+function autFormHtml(d){
   var img=document.querySelector('.logo img');
   var logo = img ? img.src : '';
+  var h='';
+  /* larguras fixas: logo | corpo | direita. Sem isso o "Solicitado por"
+     quebra em duas linhas quando o nome e' comprido. */
+  h+='<div class="form"><table>'+
+     '<colgroup><col style="width:29%"><col style="width:42%"><col style="width:29%"></colgroup>';
+  h+='<tr class="hd">'+
+       '<td class="lg" rowspan="2">'+(logo?'<img src="'+logo+'" alt="Construtora Axial">':'AXIAL')+'</td>'+
+       '<td class="ti">ENTRADA / SAÍDA</td>'+
+       '<td class="rg" rowspan="2">Reg. 6.2.1 09</td>'+
+     '</tr>';
+  h+='<tr class="hd"><td class="dt">Data: '+autEsc(d.dataBR)+'</td></tr>';
+  h+='<tr>'+
+       '<td colspan="2"><span class="k">Funcionário:</span> <span class="v">'+autEsc(d.nome)+'</span></td>'+
+       '<td><span class="k">Função:</span> <span class="v">'+autEsc(d.funcao)+'</span></td>'+
+     '</tr>';
+  h+='<tr>'+
+       '<td colspan="2"><span class="k">Setor:</span> <span class="v">'+autEsc(d.setor)+'</span></td>'+
+       '<td><span class="k">Solicitado por:</span> <span class="v">'+autEsc(d.solic)+'</span></td>'+
+     '</tr>';
+  h+='<tr><td colspan="3"><span class="k">Motivo:</span>&nbsp;&nbsp;'+
+       autBox(d.mot==='servico')+' A serviço da Construtora Axial&nbsp;&nbsp;&nbsp;'+
+       autBox(d.mot==='particular')+' Particular&nbsp;&nbsp;&nbsp;'+
+       autBox(d.mot==='medico')+' Médico'+
+     '</td></tr>';
+  h+='<tr><td colspan="3"><span class="k">Descrição da Entrada / Saída:</span> '+
+       '<span class="v">'+autEsc(d.desc)+'</span></td></tr>';
+  h+='<tr><td colspan="3" class="h">&nbsp;</td></tr>';
+  h+='<tr><td colspan="3" class="h">&nbsp;</td></tr>';
+  h+='<tr>'+
+       '<td colspan="2"><span class="k">Horário de Saída:</span> '+autHora(d.hSaida)+'</td>'+
+       '<td rowspan="2"><span class="k">Previsto retorno à empresa:</span><br>'+
+         autBox(d.ret==='sim')+' Sim&nbsp;&nbsp;&nbsp;'+autBox(d.ret==='nao')+' Não</td>'+
+     '</tr>';
+  h+='<tr>'+
+       '<td colspan="2"><span class="k">Horário de Chegada:</span> '+autHora(d.hCheg)+'</td>'+
+     '</tr>';
+  h+='<tr><td colspan="3"><span class="k">Justificado a:</span>&nbsp;&nbsp;'+
+       autBox(d.just==='semreg')+' Sem registro no ponto&nbsp;&nbsp;'+
+       autBox(d.just==='abonar')+' Abonar&nbsp;&nbsp;'+
+       autBox(d.just==='descontar')+' Descontar&nbsp;&nbsp;'+
+       autBox(d.just==='compensar')+' Compensar&nbsp;&nbsp;'+
+       autBox(d.just==='aguardar')+' Aguardar'+
+     '</td></tr>';
+  h+='</table><table class="notas">'+
+     '<tr><td>1 - O funcionário deverá marcar seu cartão na saída e retorno.</td></tr>'+
+     '<tr><td>2 - Aguardando documento para abonar, descontar ou compensar.</td></tr>'+
+     '<tr><td>3 - Só poderá sair mediante a entrega deste, devidamente assinada pelo responsável.</td></tr>'+
+     '</table><table class="sig">'+
+     '<tr><td style="width:50%">Solicitante:</td><td>Chefia Imediata:</td></tr>'+
+     '</table></div>';
+  return h;
+}
 
+/* ---------- documento de impressao com N formularios por folha ----------
+   As folhas sao montadas no proprio HTML (uma div .pg por folha) em vez de
+   confiar no navegador para quebrar a pagina sozinho: assim um formulario
+   nunca sai partido ao meio entre duas folhas. */
+function autDoc(lista, porFolha){
+  var n = (+porFolha===3) ? 3 : 2;
   var css =
-    '@page{size:A4;margin:10mm}'+
+    '@page{size:A4;margin:8mm}'+
     'body{font-family:Arial,Helvetica,sans-serif;color:#000;font-size:11px;margin:0}'+
     '.np{margin:10px 0 14px;text-align:center}'+
     '.np button{padding:9px 20px;font-size:13px;cursor:pointer;background:#0b6b4f;color:#fff;'+
       'border:none;border-radius:6px;font-weight:bold}'+
     '@media print{.np{display:none}}'+
+    '.pg{page-break-after:always;break-after:page}'+
+    '.pg.last{page-break-after:auto;break-after:auto}'+
+    '.slot{page-break-inside:avoid;break-inside:avoid}'+
+    '.slot+.slot{margin-top:6mm;padding-top:6mm;border-top:1px dashed #888}'+
     '.form{border:1.5px solid #000;width:100%;box-sizing:border-box}'+
     'table{width:100%;border-collapse:collapse;table-layout:fixed}'+
     'td{border:1px solid #000;padding:3px 6px;vertical-align:top;word-wrap:break-word}'+
@@ -3205,97 +3357,188 @@ function autGerar(){
     '.ti{text-align:center;vertical-align:middle;font-weight:bold;font-size:15px;letter-spacing:.5px}'+
     '.rg{text-align:center;vertical-align:middle;font-size:10px}'+
     '.dt{text-align:center;font-size:12px;font-weight:bold;padding:4px}'+
-    '.k{font-weight:bold}'+
-    '.v{font-weight:normal}'+
+    '.k{font-weight:bold}.v{font-weight:normal}'+
     '.bx{font-family:"Courier New",monospace;letter-spacing:0}'+
     '.h{height:15px}'+
     '.notas td{border:none;border-top:1px solid #000;font-size:9.5px;padding:2px 6px}'+
     '.sig td{height:46px;font-size:10px}'+
-    '.rod{margin-top:4px;font-size:8.5px;color:#555;text-align:right}';
-
+    /* 3 por folha: tudo um pouco menor para caber com folga */
+    'body.n3{font-size:9.5px}'+
+    '.n3 td{padding:2px 5px}'+
+    '.n3 .lg{padding:3px 0}.n3 .lg img{width:105px}'+
+    '.n3 .ti{font-size:13px}.n3 .dt{font-size:10.5px;padding:2px}.n3 .rg{font-size:9px}'+
+    '.n3 .h{height:12px}'+
+    '.n3 .notas td{font-size:8.5px;padding:1px 5px}'+
+    '.n3 .sig td{height:36px;font-size:9px}'+
+    '.n3 .slot+.slot{margin-top:4mm;padding-top:4mm}';
   var h='';
-  /* larguras fixas: logo | corpo | direita. Sem isso o "Solicitado por"
-     quebra em duas linhas quando o nome e' comprido. */
-  h+='<div class="form"><table>'+
-     '<colgroup><col style="width:29%"><col style="width:42%"><col style="width:29%"></colgroup>';
+  for(var i=0;i<lista.length;i+=n){
+    h+='<div class="pg'+(i+n>=lista.length?' last':'')+'">';
+    lista.slice(i,i+n).forEach(function(d){ h+='<div class="slot">'+autFormHtml(d)+'</div>'; });
+    h+='</div>';
+  }
+  var titulo = lista.length===1 ? ('Autorizacao E-S - '+lista[0].nome)
+                                 : ('Autorizacoes E-S - '+lista.length+' formularios');
+  return { titulo:titulo,
+    html:'<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'+
+      '<title>'+autEsc(titulo)+'</title><style>'+css+'</style></head>'+
+      '<body class="n'+n+'">'+
+      '<div class="np"><button onclick="window.print()">🖨 Imprimir / Salvar PDF</button></div>'+
+      h+'</body></html>' };
+}
 
-  /* cabecalho */
-  h+='<tr class="hd">'+
-       '<td class="lg" rowspan="2">'+(logo?'<img src="'+logo+'" alt="Construtora Axial">':'AXIAL')+'</td>'+
-       '<td class="ti">ENTRADA / SAÍDA</td>'+
-       '<td class="rg" rowspan="2">Reg. 6.2.1 09</td>'+
-     '</tr>';
-  h+='<tr class="hd"><td class="dt">Data: '+autEsc(dataBR)+'</td></tr>';
-
-  /* identificacao */
-  h+='<tr>'+
-       '<td colspan="2"><span class="k">Funcionário:</span> <span class="v">'+autEsc(nome)+'</span></td>'+
-       '<td><span class="k">Função:</span> <span class="v">'+autEsc(funcao)+'</span></td>'+
-     '</tr>';
-  h+='<tr>'+
-       '<td colspan="2"><span class="k">Setor:</span> <span class="v">'+autEsc(setor)+'</span></td>'+
-       '<td><span class="k">Solicitado por:</span> <span class="v">'+autEsc(solic)+'</span></td>'+
-     '</tr>';
-
-  /* motivo */
-  h+='<tr><td colspan="3"><span class="k">Motivo:</span>&nbsp;&nbsp;'+
-       autBox(mot==='servico')+' A serviço da Construtora Axial&nbsp;&nbsp;&nbsp;'+
-       autBox(mot==='particular')+' Particular&nbsp;&nbsp;&nbsp;'+
-       autBox(mot==='medico')+' Médico'+
-     '</td></tr>';
-
-  /* descricao — uma linha escrita e duas em branco para completar a mao */
-  h+='<tr><td colspan="3"><span class="k">Descrição da Entrada / Saída:</span> '+
-       '<span class="v">'+autEsc(desc)+'</span></td></tr>';
-  h+='<tr><td colspan="3" class="h">&nbsp;</td></tr>';
-  h+='<tr><td colspan="3" class="h">&nbsp;</td></tr>';
-
-  /* horarios + retorno */
-  h+='<tr>'+
-       '<td colspan="2"><span class="k">Horário de Saída:</span> '+autHora(hSaida)+'</td>'+
-       '<td rowspan="2"><span class="k">Previsto retorno à empresa:</span><br>'+
-         autBox(ret==='sim')+' Sim&nbsp;&nbsp;&nbsp;'+autBox(ret==='nao')+' Não</td>'+
-     '</tr>';
-  h+='<tr>'+
-       '<td colspan="2"><span class="k">Horário de Chegada:</span> '+autHora(hCheg)+'</td>'+
-     '</tr>';
-
-  /* justificado a */
-  h+='<tr><td colspan="3"><span class="k">Justificado a:</span>&nbsp;&nbsp;'+
-       autBox(just==='semreg')+' Sem registro no ponto&nbsp;&nbsp;'+
-       autBox(just==='abonar')+' Abonar&nbsp;&nbsp;'+
-       autBox(just==='descontar')+' Descontar&nbsp;&nbsp;'+
-       autBox(just==='compensar')+' Compensar&nbsp;&nbsp;'+
-       autBox(just==='aguardar')+' Aguardar'+
-     '</td></tr>';
-
-  /* notas do formulario */
-  h+='</table><table class="notas">'+
-     '<tr><td>1 - O funcionário deverá marcar seu cartão na saída e retorno.</td></tr>'+
-     '<tr><td>2 - Aguardando documento para abonar, descontar ou compensar.</td></tr>'+
-     '<tr><td>3 - Só poderá sair mediante a entrega deste, devidamente assinada pelo responsável.</td></tr>'+
-     '</table><table class="sig">'+
-     '<tr><td style="width:50%">Solicitante:</td><td>Chefia Imediata:</td></tr>'+
-     '</table></div>';
-
-  h+='<div class="rod">Emitido em '+autEsc(new Date().toLocaleDateString('pt-BR'))+'</div>';
-
-  var titulo='Autorizacao E-S - '+nome;
-  var html='<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">'+
-    '<title>'+autEsc(titulo)+'</title><style>'+css+'</style></head><body>'+
-    '<div class="np"><button onclick="window.print()">🖨 Imprimir / Salvar PDF</button></div>'+
-    h+'</body></html>';
-
+function autAbrir(doc, msgOk){
   var w=window.open('','_blank');
-  if(w){ w.document.write(html); w.document.close(); autMsg('✓ Formulário gerado em outra aba.'); }
-  else { dl(titulo+'.html',html,'text/html'); autMsg('✓ Formulário baixado (o navegador bloqueou a nova aba).'); }
+  if(w){ w.document.write(doc.html); w.document.close(); autMsg(msgOk); return true; }
+  dl(doc.titulo+'.html',doc.html,'text/html');
+  autMsg('✓ Arquivo baixado (o navegador bloqueou a nova aba).');
+  return true;
+}
+
+/* imprimir so' o formulario da tela, sem passar pela fila */
+function autGerar(){
+  if(!canEdit()){ autMsg('Seu perfil não emite autorização. Fale com o administrador.',true); return; }
+  var d=autColeta(); if(!d) return;
+  autAbrir(autDoc([d], 2), '✓ Formulário gerado em outra aba.');
+}
+
+/* ---------- fila de impressao ----------
+   Guardada no localStorage DESTE navegador: sobrevive a recarregar a pagina,
+   mas nao vai para o banco (decisao do Benedito: autorizacao nao se grava).
+   Se o navegador recusar gravar (aba anonima, armazenamento cheio), avisa na
+   tela — fila que some sem aviso e' papel que nao foi impresso. */
+var AUT_FILA_KEY='controleObra.autFila.v1';
+var autFila=[];
+function autFilaCarrega(){
+  try{
+    var s=localStorage.getItem(AUT_FILA_KEY);
+    var v=s?JSON.parse(s):[];
+    autFila=Array.isArray(v)?v:[];
+  }catch(e){ autFila=[]; }
+}
+function autFilaGrava(){
+  try{ localStorage.setItem(AUT_FILA_KEY, JSON.stringify(autFila)); return true; }
+  catch(e){
+    autMsg('⚠ Não consegui guardar a fila neste navegador. Ela vale até você fechar ou recarregar a página — imprima antes.',true);
+    return false;
+  }
+}
+function autFilaRender(){
+  var tit=$('autFilaTit'); if(tit) tit.textContent='Fila de impressão ('+autFila.length+')';
+  var bi=$('autImprimir'); if(bi) bi.disabled=!autFila.length;
+  var bl=$('autFilaLimpar'); if(bl) bl.disabled=!autFila.length;
+  var box=$('autFilaLista'); if(!box) return;
+  if(!autFila.length){
+    box.innerHTML='<p style="margin:0;color:var(--muted);font-size:.9rem">A fila está vazia. '+
+      'Preencha o formulário acima e clique em <b>Adicionar à fila</b>. '+
+      'Junte quantas liberações quiser e imprima tudo de uma vez, 2 ou 3 por folha.</p>';
+    return;
+  }
+  var por=+(($('autPorFolha')||{}).value||2)===3?3:2;
+  var folhas=Math.ceil(autFila.length/por);
+  var h='<ol style="margin:0;padding-left:22px">';
+  autFila.forEach(function(d,i){
+    h+='<li style="margin:5px 0;line-height:1.35">'+
+       '<b>'+autEsc(d.nome)+'</b> · '+autEsc(d.dataBR||'sem data')+
+       (d.desc?' · <span style="color:var(--muted)">'+autEsc(d.desc.length>55?d.desc.slice(0,55)+'…':d.desc)+'</span>':'')+
+       ' <button class="btn btn-ghost" data-aut-rm="'+i+'" '+
+       'style="padding:1px 9px;font-size:.78rem;margin-left:6px">remover</button></li>';
+  });
+  h+='</ol><p style="margin:8px 0 0;font-size:.82rem;color:var(--muted)">'+
+     autFila.length+' formulário'+(autFila.length>1?'s':'')+' → '+
+     folhas+' folha'+(folhas>1?'s':'')+' de papel ('+por+' por folha).</p>';
+  box.innerHTML=h;
+}
+function autAdicionar(){
+  if(!canEdit()){ autMsg('Seu perfil não emite autorização. Fale com o administrador.',true); return; }
+  var d=autColeta(); if(!d) return;
+  autFila.push(d);
+  var ok=autFilaGrava();
+  autFilaRender();
+  if(ok) autMsg('✓ '+d.nome+' entrou na fila ('+autFila.length+').');
+  /* limpa so' o colaborador e os horarios: data, setor e solicitante
+     costumam se repetir na mesma leva, entao ficam como estao */
+  var sel=$('autCol'); if(sel) sel.value='';
+  ['autFuncao','autHrSaida','autHrCheg'].forEach(function(id){ var e=$(id); if(e) e.value=''; });
+}
+function autRemover(i){
+  if(i<0||i>=autFila.length) return;
+  var nome=autFila[i].nome;
+  autFila.splice(i,1);
+  autFilaGrava(); autFilaRender();
+  autMsg('Removido da fila: '+nome+'.');
+}
+function autEsvaziar(){
+  if(!autFila.length) return;
+  autFila=[]; autFilaGrava(); autFilaRender();
+  autMsg('Fila esvaziada.');
+}
+function autImprimirFila(){
+  if(!canEdit()){ autMsg('Seu perfil não emite autorização. Fale com o administrador.',true); return; }
+  if(!autFila.length){ autMsg('A fila está vazia.',true); return; }
+  var por=+(($('autPorFolha')||{}).value||2);
+  autAbrir(autDoc(autFila, por),
+    '✓ '+autFila.length+' formulário(s) abertos para imprimir. Depois de imprimir, clique em Esvaziar fila.');
+  /* a fila NAO e' apagada aqui: se a impressora travar, o papel nao sai e a
+     fila ainda esta la'. Quem esvazia e' voce, depois de conferir o papel. */
 }
 
   /* selo de versao: lido da constante unica, nunca escrito a mao no HTML */
   (function(){
     var vb=document.getElementById('verBadge');
-    if(vb){ vb.textContent='V '+APP_VERSION; vb.title='Build '+APP_BUILD; }
+    if(!vb) return;
+    vb.textContent='V '+APP_VERSION;
+    vb.title='Build '+APP_BUILD+' — clique para buscar a versão mais recente';
+    vb.addEventListener('click', verAtualizar);
+    /* ao abrir, confere em silencio se ja existe versao nova publicada */
+    setTimeout(function(){ verChecar(false); }, 4000);
   })();
+
+  /* Le a versao publicada no servidor, ignorando qualquer cache do navegador.
+     Devolve a string da versao ou null se nao conseguiu ler. */
+  async function verPublicada(){
+    try{
+      var u=location.pathname+'?vchk='+Date.now();
+      var r=await fetch(u,{cache:'no-store'});
+      if(!r.ok) return null;
+      var t=await r.text();
+      var m=t.match(/var APP_VERSION = '([^']+)'/);
+      return m?m[1]:null;
+    }catch(e){ return null; }
+  }
+  function verMaior(a,b){ /* a > b ? */
+    var x=String(a).split('.').map(Number), y=String(b).split('.').map(Number);
+    for(var i=0;i<Math.max(x.length,y.length);i++){
+      var d=(x[i]||0)-(y[i]||0); if(d) return d>0;
+    }
+    return false;
+  }
+  async function verChecar(avisarSeIgual){
+    var vb=document.getElementById('verBadge');
+    var pub=await verPublicada();
+    if(!pub){
+      if(avisarSeIgual) banner('Não consegui consultar a versão publicada. Verifique a internet e tente de novo.', true);
+      return null;
+    }
+    if(verMaior(pub,APP_VERSION)){
+      if(vb){ vb.classList.add('novo'); vb.textContent='V '+APP_VERSION+' → V '+pub+' · clique para atualizar'; }
+    } else if(avisarSeIgual){
+      banner('Você já está na versão mais recente publicada (V '+pub+'). '+
+        'Se acabou de subir um arquivo novo no GitHub, espere uns 5 minutos e clique de novo — o GitHub leva esse tempo para publicar.', false);
+    }
+    return pub;
+  }
+  async function verAtualizar(){
+    var vb=document.getElementById('verBadge');
+    if(vb) vb.textContent='V '+APP_VERSION+' · verificando...';
+    var pub=await verChecar(true);
+    if(pub && verMaior(pub,APP_VERSION)){
+      /* recarrega com endereco novo: o navegador nao pode reaproveitar a copia velha */
+      location.replace(location.pathname+'?v='+encodeURIComponent(pub)+'&t='+Date.now()+location.hash);
+      return;
+    }
+    if(vb){ vb.textContent='V '+APP_VERSION; }
+  }
 
   start();
 })();
