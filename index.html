@@ -1,3 +1,9 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Controle de Obra · Construtora Axial</title>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
   :root{
@@ -145,6 +151,8 @@
   #histList table{ width:100%; border-collapse:collapse; font-size:.82rem }
   #histList th{ background:#efe9da; text-align:left; padding:9px 10px; font-size:.66rem; text-transform:uppercase; letter-spacing:.5px; color:var(--muted) }
   #histList td{ padding:8px 10px; border-bottom:1px solid #ece7d9; vertical-align:top }
+  /* tela estreita: as abas rolam para o lado em vez de alargar a pagina inteira */
+  @media(max-width:1000px){ .tabs{ overflow-x:auto; overflow-y:hidden } .tab{ flex:0 0 auto; white-space:nowrap; padding:12px 14px } }
   @media(max-width:720px){ .resumo-grid{ grid-template-columns:1fr } }
   .daybox{ width:58px; height:58px; flex:0 0 58px; border-radius:12px; display:flex; flex-direction:column;
     align-items:center; justify-content:center; color:#fff; font-weight:800 }
@@ -223,6 +231,8 @@
   .obra-chip{ display:inline-block; font-size:.72rem; padding:2px 9px; border-radius:999px;
     background:rgba(11,107,79,.10); color:var(--axial-d); font-weight:600; margin-left:8px }
 </style>
+</head>
+<body>
 
 <div id="dts-root">
   <!-- Tela de entrada: cobre o app inteiro ate' o login. E' so' aparencia —
@@ -249,6 +259,10 @@
               style="width:100%;padding:12px;background:#0b6b4f;color:#fff;border:none;
                      border-radius:7px;font-size:.98rem;font-weight:700;cursor:pointer">
         Entrar</button>
+      <button id="gateEsqueci" type="button"
+              style="width:100%;margin-top:10px;padding:6px;background:none;border:none;
+                     color:#0b6b4f;font-size:.86rem;text-decoration:underline;cursor:pointer">
+        Esqueci minha senha</button>
       <div id="gateMsg" style="margin-top:14px;font-size:.86rem;min-height:20px"></div>
     </div>
   </div>
@@ -258,9 +272,9 @@
   <div id="pwdBox" style="display:none;position:fixed;inset:0;z-index:9998;
        background:rgba(15,23,42,.55);align-items:center;justify-content:center;padding:20px">
     <div style="background:#fff;border-radius:12px;padding:28px;max-width:380px;width:100%">
-      <div style="font-size:1.1rem;font-weight:800;color:#0b6b4f;margin-bottom:16px">
+      <div id="pwdTit" style="font-size:1.1rem;font-weight:800;color:#0b6b4f;margin-bottom:16px">
         Alterar minha senha</div>
-      <label style="display:block;font-size:.8rem;font-weight:700;color:#475569;margin-bottom:4px">
+      <label id="pwdAtualLbl" style="display:block;font-size:.8rem;font-weight:700;color:#475569;margin-bottom:4px">
         Senha atual</label>
       <input id="pwdAtual" type="password" autocomplete="current-password"
              style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:7px;
@@ -732,11 +746,14 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<!-- versao travada: "@2" baixava sozinho qualquer versao nova e podia quebrar o app.
+     Ao trocar a versao, recalcular o integrity (sha384 do arquivo). -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js"
+        integrity="sha384-FwcSWLQVADltHPNUvAcFYVAWQOxfo21+ooyn1d4/w2k41CctUzs4Fn9o3nO11RE7" crossorigin="anonymous"></script>
 <script src="config.js"></script>
 <script>
 /* ===== VERSAO — ponto unico de verdade. Alterar SO aqui. ===== */
-var APP_VERSION = '3.20';
+var APP_VERSION = '3.21';
 var APP_BUILD   = '2026-12-16';
 
 /* As chaves do Supabase ficam no arquivo separado config.js (no mesmo diretório).
@@ -760,6 +777,14 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
   const today=new Date(); today.setHours(0,0,0,0);
   $('today').textContent=today.toLocaleDateString('pt-BR');
 
+  /* pagina aberta de um dia para o outro: refaz a conta dos prazos */
+  document.addEventListener('visibilitychange',()=>{
+    const d=new Date(); d.setHours(0,0,0,0);
+    if(document.hidden || +d===+today) return;
+    today.setTime(+d); $('today').textContent=today.toLocaleDateString('pt-BR');
+    if(!campoSujo()) render();
+  });
+
   function uid(){ return (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : 'c'+Math.random().toString(36).slice(2,11)+Date.now().toString(36); }
 
   /* ---------- papéis de acesso ----------
@@ -774,22 +799,28 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
   function isAdmin(){ return !!session && meuPapel==='admin'; }
   function podeVerBeneficios(){ return !!session && !!meuPapel; }
 
+  let papelErro=false, papelEmail=null;
   async function carregaPapel(){
     /* ATENCAO: nao zerar meuPapel aqui no inicio. Entre o zero e a resposta
        do banco existe uma janela em que isAdmin() responde falso, e quem
        renderizar nessa janela esconde coisas que deveriam aparecer.
        Monta o valor novo numa variavel local e so troca no fim. */
-    let novo = null;
-    if(sb && session && session.user && session.user.email){
+    const email = (session && session.user && session.user.email)
+      ? String(session.user.email).toLowerCase() : null;
+    let novo = null, falhou = false;
+    if(sb && email){
       try{
-        const { data } = await sb.from('perfis')
-          .select('papel,ativo')
-          .eq('email', String(session.user.email).toLowerCase())
-          .maybeSingle();
+        const { data, error } = await sb.from('perfis')
+          .select('papel,ativo').eq('email', email).maybeSingle();
+        if(error) throw error;
         if(data && data.ativo) novo = data.papel;
-      }catch(e){ novo = null; }
+      }catch(e){ falhou = true; }
     }
-    meuPapel = novo;
+    papelErro = falhou;
+    /* queda de internet nao e' falta de permissao: quem ja' estava dentro
+       continua dentro (a RLS segue barrando no servidor o que nao pode) */
+    if(falhou && meuPapel && papelEmail===email) return;
+    meuPapel = novo; papelEmail = novo ? email : null;
   }
 
   function parseDate(s){ if(!s) return null; const p=String(s).split('-'); if(p.length<3) return null; const d=new Date(+p[0],+p[1]-1,+p[2]); d.setHours(0,0,0,0); return isNaN(d)?null:d; }
@@ -869,8 +900,19 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     b.className='cloud-banner'+(isErr?' err':'');
   }
 
-  async function load(){
-    if(!sb){ render(); return; }
+  /* carregado: so' vira true quando o banco respondeu. Sem isto, uma falha ao
+     carregar deixava a lista vazia e a importacao recriava todo mundo duplicado.
+     fotos: como cada ficha esta' no banco. So' vai para la' o campo que mudou,
+     para uma tela antiga nao desfazer o que outra pessoa editou (V 3.21). */
+  let carregado=false, carregando=null, fotos={}, cpfFotos={};
+  function fotografa(){ fotos={}; rows.forEach(r=>{ fotos[r.id]=toDb(r); }); }
+  function load(){
+    if(!carregando) carregando=carregaTudo().finally(()=>{ carregando=null; });
+    return carregando;
+  }
+  async function carregaTudo(){
+    if(!sb){ render(); return false; }
+    let ok=false;
     try{
       const { data, error } = await sb.from(TABLE).select('*').order('nome',{ascending:true});
       if(error) throw error;
@@ -882,9 +924,13 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
         rows=data.map(fromDb);
         banner('', false);
       }
+      if(!session){ rows=[]; render(); return false; }   /* saiu enquanto carregava */
+      fotografa(); carregado=true;
       await loadCPF();
+      ok=true;
     }catch(e){ banner('Erro ao carregar dados: '+e.message, true); }
     render();
+    return ok;
   }
 
   /* ---- CPF: tabela separada, leitura so para administrador ----
@@ -893,7 +939,7 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
   const CPF_TABLE='colaboradores_cpf';
   let cpfCarregado=false;
   async function loadCPF(){
-    if(!sb || !isAdmin()){ rows.forEach(r=>{ r.cpf=''; }); cpfCarregado=false; return; }
+    if(!sb || !isAdmin()){ rows.forEach(r=>{ r.cpf=''; }); cpfFotos={}; cpfCarregado=false; return; }
     /* ATENCAO: nao zerar r.cpf antes de ler. Se a leitura falhar, o zero
        apaga da memoria um CPF que veio da planilha e ainda nao foi gravado —
        o dado some da tela sem ninguem saber por que. Monta o mapa primeiro
@@ -906,13 +952,15 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     }
     const m={}; (data||[]).forEach(x=>{ m[x.colaborador_id]=x.cpf; });
     rows.forEach(r=>{ r.cpf = (m[r.id]!=null) ? m[r.id] : ''; });
+    cpfFotos=m;
     cpfCarregado=true;
   }
   /* Grava os CPFs que estao em memoria. Devolve true/false para quem chamou
      poder avisar o usuario. */
   async function saveCPF(){
     if(!sb || !canEdit()) return true;
-    const lote=rows.filter(r=>r.cpf!=null && String(r.cpf).trim()!=='')
+    const lote=rows.filter(r=>r.cpf!=null && String(r.cpf).trim()!=='' &&
+        String(r.cpf).trim()!==String(cpfFotos[r.id]==null?'':cpfFotos[r.id]).trim())
       .map(r=>({ colaborador_id:r.id, cpf:String(r.cpf).trim(), atualizado_em:new Date().toISOString() }));
     if(!lote.length) return true;
     /* ATENCAO: o supabase-js NAO lanca excecao em erro — devolve {error}.
@@ -923,15 +971,56 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
       banner('Erro ao salvar os CPFs: '+error.message, true);
       return false;
     }
+    lote.forEach(x=>{ cpfFotos[x.colaborador_id]=x.cpf; });
     return true;
+  }
+
+  /* Grava so' o que mudou desde a ultima leitura. Um salvamento por vez: os
+     cliques seguintes esperam na fila. Lanca erro se algo nao foi gravado. */
+  let filaSave=Promise.resolve();
+  function salvaFichas(){
+    const p=filaSave.then(salvaAgora);
+    filaSave=p.catch(()=>{});
+    return p;
+  }
+  async function salvaAgora(){
+    if(!carregado) throw new Error('o efetivo não chegou a ser carregado do banco. Recarregue a página antes de editar.');
+    const igual=(a,b)=>String(a==null?'':a)===String(b==null?'':b);
+    const novas=[], mudadas=[];
+    rows.forEach(r=>{
+      const d=toDb(r), f=fotos[r.id];
+      if(!f){ novas.push(d); return; }
+      const dif={}; COLS.forEach(c=>{ if(!igual(d[c],f[c])) dif[c]=d[c]; });
+      if(Object.keys(dif).length) mudadas.push({id:r.id, nome:r.nome, dif});
+    });
+    if(novas.length){
+      const { error } = await sb.from(TABLE).upsert(novas);
+      if(error) throw error;
+      novas.forEach(d=>{ fotos[d.id]=d; });
+    }
+    const sumidas=[]; let falha=null;
+    for(let i=0;i<mudadas.length;i+=8){
+      await Promise.all(mudadas.slice(i,i+8).map(async m=>{
+        const { data, error } = await sb.from(TABLE).update(m.dif).eq('id',m.id).select('id');
+        if(error){ falha=error; return; }
+        if(!data || !data.length){ sumidas.push(m); return; }
+        fotos[m.id]=Object.assign({}, fotos[m.id], m.dif);
+      }));
+      if(falha) throw falha;
+    }
+    if(sumidas.length){
+      const ids=sumidas.map(m=>m.id);
+      rows=rows.filter(r=>!ids.includes(r.id)); ids.forEach(id=>{ delete fotos[id]; });
+      renderDepois();
+      throw new Error('outra pessoa removeu do cadastro: '+sumidas.map(m=>m.nome).join(', ')+'. A alteração nessa ficha não foi gravada.');
+    }
   }
 
   let saveT;
   async function save(flash=true){
     if(!sb || !canEdit()) return;
     try{
-      const { error } = await sb.from(TABLE).upsert(rows.map(toDb));
-      if(error) throw error;
+      await salvaFichas();
       /* o CPF vive em outra tabela: sem esta chamada, qualquer edicao feita
          na tela salvava tudo menos o CPF, que sumia no proximo recarregamento */
       const okCpf = await saveCPF();
@@ -940,17 +1029,23 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     }catch(e){ banner('Erro ao salvar: '+e.message, true); return false; }
   }
   async function removeRow(id){
-    if(!sb || !canEdit()) return;
-    try{ const { error } = await sb.from(TABLE).delete().eq('id',id); if(error) throw error; }
-    catch(e){ banner('Erro ao remover: '+e.message, true); }
+    if(!sb || !canEdit()) return false;
+    try{
+      await filaSave;
+      const { error } = await sb.from(TABLE).delete().eq('id',id); if(error) throw error;
+      delete fotos[id]; return true;
+    }catch(e){ banner('Erro ao remover: '+e.message, true); return false; }
   }
   // ---- histórico de alterações ----
   async function logHist(acao, colaborador, detalhe){
     if(!sb || !canEdit()) return;
     try{
       const quem = (session && session.user && session.user.email) ? session.user.email : 'desconhecido';
-      await sb.from('historico').insert([{ acao, colaborador: colaborador||null, detalhe: detalhe||null, usuario: quem }]);
-    }catch(e){ /* não bloqueia a edição se o log falhar */ }
+      const { error } = await sb.from('historico').insert([{ acao, colaborador: colaborador||null, detalhe: detalhe||null, usuario: quem }]);
+      if(error) throw error;
+    }catch(e){ /* não bloqueia a edição, mas avisa: histórico furado engana */
+      banner('Não consegui registrar no histórico: '+(e.message||e), true);
+    }
   }
   const FIELD_LABEL={codigo:'Código',nome:'Nome',funcao:'Função',admissao:'Admissão',cpf:'CPF',salario:'Salário',vctoFerias:'Vcto. férias',concederAte:'Conceder até',dataPrevista:'Data prevista',ultimaFerias:'Última férias',aso:'ASO',status:'Situação'};
   function showFlash(){ const f=$('flash'); f.classList.add('show'); clearTimeout(saveT); saveT=setTimeout(()=>f.classList.remove('show'),1200); }
@@ -1033,7 +1128,26 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
       .sort((a,b)=>daysTo(a.aso)-daysTo(b.aso));
   }
 
+  /* Redesenhar apaga e recria as tabelas. O cursor volta para o mesmo campo
+     da mesma ficha; renderDepois espera o Tab chegar no campo seguinte. */
+  let renderT=null;
+  function renderDepois(){ clearTimeout(renderT); renderT=setTimeout(render,0); }
+  function campoSujo(){ const a=document.activeElement;
+    return !!(a && a.classList && a.classList.contains('cell-input') && a.value!==a.defaultValue); }
   function render(){
+    const a=document.activeElement;
+    const tr=(a && a.dataset && a.dataset.f) ? a.closest('tr') : null;
+    const foco=(tr && tr.dataset.id && tr.parentNode) ? {tb:tr.parentNode.id, id:tr.dataset.id, f:a.dataset.f} : null;
+    if(foco && a.type==='text'){ foco.i=a.selectionStart; foco.j=a.selectionEnd; }
+    desenha();
+    if(!foco) return;
+    const linha=Array.from($(foco.tb).children).find(x=>x.dataset.id===foco.id);
+    const el=linha && linha.querySelector('[data-f="'+foco.f+'"]');
+    if(!el) return;
+    el.focus({preventScroll:true});
+    if(foco.i!=null && el.type==='text') el.setSelectionRange(foco.i,foco.j);
+  }
+  function desenha(){
     const q=($('search').value||'').toLowerCase().trim();
     let list=rows.slice();
     if(q) list=list.filter(r=>{
@@ -1189,7 +1303,7 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     $('st-folha').textContent='R$ '+fmtMoney(folha);
     if(typeof reapplyDisabled==='function') reapplyDisabled();
   }
-  function esc(s){ return (s==null?'':String(s)).replace(/"/g,'&quot;').replace(/</g,'&lt;'); }
+  function esc(s){ return (s==null?'':String(s)).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
   function fmtMaybe(f,v){
     if(v==null||v==='') return '(vazio)';
     if(['admissao','vctoFerias','concederAte','dataPrevista','ultimaFerias','aso'].includes(f)) return fmtDate(v);
@@ -1219,13 +1333,14 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     if(e.target.classList.contains('sit-sel')){
       const antigo=SIT_META[sitKey(r)].label; r.status=e.target.value;
       logHist('situação', r.nome, antigo+' → '+SIT_META[sitKey(r)].label);
-      save(); render(); return;
+      save(); renderDepois(); return;
     }
     const inp=e.target.closest('.cell-input'); if(!inp) return;
     const f=inp.dataset.f;
     if(DATE_FIELDS.includes(f)) return; // datas são salvas no blur (focusout), não a cada dígito
+    if(f==='codigo') inp.value=limpaCod(inp.value);
     commitField(r, f, inp.value);
-    render();
+    renderDepois();
   });
   // datas: salvam só ao sair do campo (evita salvar enquanto o ano é digitado)
   $('tbody').addEventListener('input',e=>{
@@ -1240,7 +1355,7 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     const f=inp.dataset.f; if(!DATE_FIELDS.includes(f)) return;
     const tr=e.target.closest('tr'); if(!tr) return;
     const r=rows.find(x=>x.id===tr.dataset.id); if(!r) return;
-    if(commitField(r, f, inp.value)) render();
+    if(commitField(r, f, inp.value)) renderDepois();
   });
   // Enter num campo de data confirma (tira o foco, disparando o salvamento)
   function enterToBlur(e){ if(e.key==='Enter' && e.target.classList && e.target.classList.contains('cell-input') && e.target.type==='date'){ e.target.blur(); } }
@@ -1252,12 +1367,10 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     const inp=e.target.closest('.cell-input'); if(!inp) return;
     if(inp.dataset.f==='salario'){
       const raw=inp.value.trim();
-      let n=null;
-      if(raw!==''){
-        let s=raw.replace(/[^\d.,-]/g,'');
-        if(s.indexOf(',')>-1){ s=s.replace(/\./g,'').replace(',','.'); }   // pt-BR: 2.500,50
-        // else: only dots/none -> treat dot as decimal separator (1798.5)
-        n=parseFloat(s); if(isNaN(n)) n=null;
+      const n=lerValor(raw), antes0=r.salario;
+      if(raw!=='' && n==null){
+        banner('Não entendi o salário "'+raw+'". Use o formato 2.500,00.', true);
+        inp.value = antes0==null?'':Number(antes0).toFixed(2); return;
       }
       const antes=r.salario;
       r.salario=n;
@@ -1272,12 +1385,18 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     const inp=e.target.closest('.cell-input'); if(!inp || inp.dataset.f!=='aso') return;
     const tr=e.target.closest('tr'); if(!tr) return;
     const r=rows.find(x=>x.id===tr.dataset.id); if(!r) return;
-    if(commitField(r, 'aso', inp.value)) render();
+    if(commitField(r, 'aso', inp.value)) renderDepois();
   });
   $('tbody').addEventListener('click',e=>{
     if(e.target.classList.contains('rowdel')){
       const id=e.target.closest('tr').dataset.id; const r=rows.find(x=>x.id===id);
-      if(confirm('Remover '+(r?r.nome:'')+' do controle?')){ logHist('removeu', r?r.nome:'', 'registro excluído'); removeRow(id); rows=rows.filter(x=>x.id!==id); render(); }
+      if(confirm('Remover '+(r?r.nome:'')+' do controle?')){
+        removeRow(id).then(ok=>{
+          if(!ok) return;   /* o erro ja' apareceu no topo; a ficha continua na tela */
+          logHist('removeu', r?r.nome:'', 'registro excluído');
+          rows=rows.filter(x=>x.id!==id); render();
+        });
+      }
     }
   });
   $('search').addEventListener('input',render);
@@ -1285,8 +1404,13 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     const nv={id:uid(),codigo:'',nome:'NOVO COLABORADOR',funcao:'',admissao:'',cpf:'',salario:null,vctoFerias:null,concederAte:null,dataPrevista:null,ultimaFerias:null,aso:null,status:'ativo'};
     rows.unshift(nv);
     logHist('adicionou', nv.nome, 'novo cadastro');
-    $('search').value=''; sortKey='nome'; sitFilter='todos'; save(); render();
-    setTimeout(()=>{ const f=document.querySelector('tbody tr [data-f="nome"]'); if(f){f.focus();f.select();} },50);
+    $('search').value=''; sortKey='nome';
+    document.querySelector('.sfbtn[data-sf="todos"]').click();
+    save(); render();
+    document.querySelector('.tab[data-tab="todos"]').click();
+    /* a lista fica em ordem alfabetica: focar a 1a linha renomearia outra pessoa */
+    setTimeout(()=>{ const f=document.querySelector('#tbody tr[data-id="'+nv.id+'"] [data-f="nome"]');
+      if(f){ f.scrollIntoView({block:'center'}); f.focus(); f.select(); } },50);
   });
   /* Salvar manual. O app ja' salva sozinho ao sair de cada campo; este botao
      existe para quem quer confirmar antes de fechar a pagina — e porque forcar
@@ -1380,11 +1504,16 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     dl('efetivo_igua.csv','\uFEFF'+lines.join('\r\n'),'text/csv');
   });
 
+  /* Uma pessoa fica fora da lista do DDS. O repositorio e' publico, entao aqui vai
+     so' a marca numerica do nome, nunca o nome. */
+  function marcaNome(s){ let h=2166136261; for(const c of normName(s)) h=Math.imul(h^c.charCodeAt(0),16777619); return h>>>0; }
+  const FORA_DDS=146139379;
+
   // DTS export -> print-ready HTML matching the form model
   $('dtsBtn').addEventListener('click',()=>{
     const names=rows.filter(r=>r.nome)
       .filter(emCampo)
-      .filter(r=>!/ENCARREGADO/i.test(r.funcao||'') && Array.from(normName(r.nome)).reduce((h,c)=>Math.imul(h^c.charCodeAt(0),16777619)>>>0,2166136261)!==146139379)
+      .filter(r=>!/ENCARREGADO/i.test(r.funcao||'') && marcaNome(r.nome)!==FORA_DDS)
       .map(r=>r.nome).sort((a,b)=>a.localeCompare(b,'pt-BR'));
     const n=names.length;
     let rowH, fz, blanks;
@@ -1393,7 +1522,7 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     else if(n<=30){ rowH=19; fz=10; blanks=1; }
     else { rowH=16; fz=9; blanks=1; }
     let trs='';
-    names.forEach(nm=>{ trs+='<tr><td class="nm">'+nm+'</td><td class="sig"></td></tr>'; });
+    names.forEach(nm=>{ trs+='<tr><td class="nm">'+esc(nm)+'</td><td class="sig"></td></tr>'; });
     for(let i=0;i<blanks;i++) trs+='<tr><td class="nm">&nbsp;</td><td class="sig"></td></tr>';
     const html='<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>DDS (DIÁLOGO DIÁRIO DE SEGURANÇA)</title>'+
       '<style>@page{size:A4;margin:12mm}body{font-family:Arial,Helvetica,sans-serif;color:#000;font-size:'+fz+'px}'+
@@ -1442,7 +1571,22 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     if(m) return m[3]+'-'+String(m[2]).padStart(2,'0')+'-'+String(m[1]).padStart(2,'0');
     return null;
   }
-  function toNum(v){ if(v==null||v==='') return null; const n=parseFloat(String(v).replace(/[^\d.,-]/g,'').replace(/\.(?=\d{3})/g,'').replace(',','.')); return isNaN(n)?null:n; }
+  /* Dinheiro escrito de qualquer jeito: 2.500,00 | 2500,00 | 2500.00 | 2.500 | R$ 2.500.
+     Ponto seguido de 3 digitos e' milhar ("2.500" ja' virou R$ 2,50).
+     Numero vindo da planilha passa direto (1798,333 ja' virou 1.798.333). */
+  function lerValor(v){
+    if(v==null||v==='') return null;
+    let n;
+    if(typeof v==='number') n=v;
+    else{
+      let s=String(v).replace(/[^\d.,-]/g,'');
+      if(s.lastIndexOf(',')>s.lastIndexOf('.')) s=s.replace(/\./g,'').replace(',','.');
+      else if(s.indexOf(',')>-1) s=s.replace(/,/g,'');
+      else if(/^-?\d{1,3}(\.\d{3})+$/.test(s)) s=s.replace(/\./g,'');
+      n=parseFloat(s);
+    }
+    return isFinite(n) ? Math.round(n*100)/100 : null;
+  }
 
   // map a header cell to a field
   function fieldOf(h){
@@ -1532,7 +1676,7 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
       if('funcao' in map) rec.funcao=(r[map.funcao]||'').toString().trim();
       if('admissao' in map) rec.admissao=toISO(r[map.admissao]);
       if('cpf' in map) rec.cpf=(r[map.cpf]||'').toString().trim();
-      if('salario' in map) rec.salario=toNum(r[map.salario]);
+      if('salario' in map) rec.salario=lerValor(r[map.salario]);
       if('vctoFerias' in map) rec.vctoFerias=toISO(r[map.vctoFerias]);
       if('concederAte' in map) rec.concederAte=toISO(r[map.concederAte]);
       recs.push(rec);
@@ -1541,7 +1685,7 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
   }
   function normKey(s){ return normName(s).replace(/[^A-Z]/g,''); }
 
-  function mergeRecords(recs, fromEfetivo){
+  function mergeRecords(recs, fromEfetivo, vistosIds){
     let updated=0, added=0, reactivated=0; const names=[];
     recs.forEach(rec=>{
       const key=normName(rec.nome);
@@ -1553,8 +1697,9 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
         const achados=rows.filter(r=>limpaCod(r.codigo).replace(/^0+/,'')===codKey);
         ex=achados.find(r=>!isDesligado(r)) || achados[0] || null;
       }
-      if(!ex && key){ ex=rows.find(r=>normName(r.nome)===key); }
-      if(!ex && key){ const ak=normKey(rec.nome); ex=rows.find(r=>normKey(r.nome)===ak); }
+      const porNome=fn=>{ const a=rows.filter(fn); return a.find(r=>!isDesligado(r)) || a[0] || null; };
+      if(!ex && key){ ex=porNome(r=>normName(r.nome)===key); }
+      if(!ex && key){ const ak=normKey(rec.nome); ex=porNome(r=>normKey(r.nome)===ak); }
       if(!ex && !key) return;
       if(ex){
         ['funcao','admissao','cpf','salario','vctoFerias','concederAte'].forEach(f=>{
@@ -1563,9 +1708,12 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
         if((!ex.codigo||ex.codigo==='') && rec.codigo) ex.codigo=rec.codigo;
         // se voltou a aparecer no efetivo e estava desligado, reativa
         if(fromEfetivo && ex.status==='desligado'){ ex.status='ativo'; reactivated++; }
+        if(fromEfetivo && vistosIds) vistosIds.add(ex.id);
         updated++;
       } else {
-        rows.push(Object.assign({id:uid(),codigo:'',nome:rec.nome,funcao:'',admissao:null,cpf:'',salario:null,vctoFerias:null,concederAte:null,dataPrevista:null,ultimaFerias:null,aso:null,status:'ativo'},rec));
+        const nova=Object.assign({id:uid(),codigo:'',nome:rec.nome,funcao:'',admissao:null,cpf:'',salario:null,vctoFerias:null,concederAte:null,dataPrevista:null,ultimaFerias:null,aso:null,status:'ativo'},rec);
+        rows.push(nova);
+        if(fromEfetivo && vistosIds) vistosIds.add(nova.id);
         added++; names.push(rec.nome);
       }
     });
@@ -1601,10 +1749,17 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
   /* cede o controle ao navegador para a barra realmente repintar */
   function impTick(){ return new Promise(r=>setTimeout(r,0)); }
 
-  function handleFiles(files){
+  async function handleFiles(files){
+    files=Array.from(files);   /* copia: o campo e' limpo enquanto esperamos o banco */
     if(typeof XLSX==='undefined'){ showImportMsg('A biblioteca de leitura de planilhas não carregou. Verifique sua conexão e recarregue a página.',true); return; }
+    /* rele o banco antes: comparar com uma tela antiga deixaria dado velho no lugar */
+    $('importBtn').disabled=true;
+    try{ await filaSave; }catch(e){}
+    const leu=await load();
+    $('importBtn').disabled=!canEdit();
+    if(!leu){ showImportMsg('Não consegui ler o efetivo no banco, e importar sem essa leitura duplicaria todo mundo. Recarregue a página e tente de novo.',true); return; }
     let totU=0,totA=0,totR=0,allNew=[],done=0,errs=[];
-    let anyEfetivo=false; const seenKeys=new Set();
+    let anyEfetivo=false; const seenKeys=new Set(), vistosIds=new Set();
     const nArq=files.length;
     /* trava o botao enquanto roda: um segundo clique durante a leitura
        faria duas importacoes concorrerem sobre a mesma lista em memoria */
@@ -1627,21 +1782,22 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
           });
           if(!recs.length){ errs.push(file.name+' (nenhuma linha reconhecida)'); }
           if(fileIsEfetivo){ anyEfetivo=true; recs.forEach(rc=>seenKeys.add(normKey(rc.nome))); }
-          const r=mergeRecords(recs, fileIsEfetivo);
+          const r=mergeRecords(recs, fileIsEfetivo, vistosIds);
           totU+=r.updated; totA+=r.added; totR+=r.reactivated; allNew=allNew.concat(r.names);
         }catch(err){ errs.push(file.name+' ('+err.message+')'); }
-        if(++done===nArq){ impProg(65,'Conferindo o efetivo...'); finishImport(totU,totA,totR,allNew,errs,anyEfetivo,seenKeys); }
+        if(++done===nArq){ impProg(65,'Conferindo o efetivo...'); finishImport(totU,totA,totR,allNew,errs,anyEfetivo,seenKeys,vistosIds); }
         else impProg(20+(done/nArq)*40);
       };
-      rd.onerror=()=>{ errs.push(file.name+' (falha na leitura)'); if(++done===nArq){ impProg(65,'Conferindo o efetivo...'); finishImport(totU,totA,totR,allNew,errs,anyEfetivo,seenKeys); } };
+      rd.onerror=()=>{ errs.push(file.name+' (falha na leitura)'); if(++done===nArq){ impProg(65,'Conferindo o efetivo...'); finishImport(totU,totA,totR,allNew,errs,anyEfetivo,seenKeys,vistosIds); } };
       rd.readAsArrayBuffer(file);
     });
   }
-  async function finishImport(u,a,r,names,errs,anyEfetivo,seenKeys){
+  async function finishImport(u,a,r,names,errs,anyEfetivo,seenKeys,vistosIds){
     // Desligar automaticamente quem não veio no efetivo (apenas quando o arquivo é um efetivo completo)
     let desligados=[];
     if(anyEfetivo && seenKeys.size){
-      const candidatos = rows.filter(x=> x.status!=='desligado' && !seenKeys.has(normKey(x.nome)));
+      const candidatos = rows.filter(x=> x.status!=='desligado' &&
+        !vistosIds.has(x.id) && !seenKeys.has(normKey(x.nome)))   /* casou pelo codigo ou pelo nome */;
       if(candidatos.length){
         const lista = candidatos.map(c=>c.nome).sort((p,q)=>p.localeCompare(q,'pt-BR'));
         const ok = confirm(
@@ -1658,9 +1814,9 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     if(r) msg+=', '+r+' reativado(s)';
     if(desligados.length) msg+=', '+desligados.length+' desligado(s)';
     msg+='.';
-    if(names.length) msg+='<br><b>Novos:</b> '+names.join(', ');
-    if(desligados.length) msg+='<br><b>Desligados:</b> '+desligados.join(', ');
-    if(errs.length) msg+='<br><b>Avisos:</b> '+errs.join('; ');
+    if(names.length) msg+='<br><b>Novos:</b> '+names.map(esc).join(', ');
+    if(desligados.length) msg+='<br><b>Desligados:</b> '+desligados.map(esc).join(', ');
+    if(errs.length) msg+='<br><b>Avisos:</b> '+errs.map(esc).join('; ');
     // Salva na nuvem e confirma de forma visível (sem precisar clicar em nada)
     if(!canEdit()){
       msg+='<br><b style="color:#b23">⚠ Alterações NÃO salvas:</b> faça login para gravar na nuvem e importe novamente.';
@@ -1672,8 +1828,7 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     impProg(80,'Salvando o efetivo na nuvem...');
     await impTick();
     try{
-      const { error } = await sb.from(TABLE).upsert(rows.map(toDb));
-      if(error) throw error;
+      await salvaFichas();
       impProg(92,'Salvando os CPFs...');
       await impTick();
       /* o CPF vai para a tabela protegida, nunca para colaboradores.
@@ -1687,7 +1842,7 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
       showImportMsg(msg+'<br><b style="color:#0b6b4f">✓ Salvo na nuvem.</b>', (u+a+r+desligados.length)===0);
       impProg(100,'Concluído'); impProgFim();
     }catch(e){
-      showImportMsg(msg+'<br><b style="color:#b23">⚠ Erro ao salvar na nuvem:</b> '+e.message+' — suas alterações estão na tela mas podem não ter sido gravadas. Tente novamente.', true);
+      showImportMsg(msg+'<br><b style="color:#b23">⚠ Erro ao salvar na nuvem:</b> '+esc(e.message)+' — suas alterações estão na tela mas podem não ter sido gravadas. Tente novamente.', true);
       impProgFim();
     }
   }
@@ -1765,28 +1920,64 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
      Confere a senha atual antes de trocar. O Supabase nao exige isso, mas
      sem a conferencia bastaria alguem sentar na maquina com a sessao aberta
      para assumir a conta. */
+  /* Chegou por um link de e-mail (convite ou "esqueci minha senha")? Precisa ser
+     lido antes do createClient, que consome e apaga o # do endereco. */
+  const linkEmail=(()=>{
+    const h=new URLSearchParams(location.hash.slice(1)), q=new URLSearchParams(location.search);
+    return { senha: !!h.get('access_token') && ['invite','recovery','signup'].includes(h.get('type')),
+             erro: h.get('error_description')||q.get('error_description')||'' };
+  })();
+  let definindoSenha=false;
+  function abreSenha(nova){
+    definindoSenha=!!nova;
+    $('pwdTit').textContent = nova ? 'Crie sua senha' : 'Alterar minha senha';
+    ['pwdAtualLbl','pwdAtual','pwdFechar'].forEach(i=>{ $(i).style.display = nova ? 'none' : ''; });
+    $('pwdAtualLbl').style.display = nova ? 'none' : 'block';
+    $('pwdMsg').textContent='';
+    ['pwdAtual','pwdNova','pwdNova2'].forEach(i=>{ $(i).value=''; });
+    $('pwdBox').style.zIndex = nova ? 10000 : 9998;   /* no convite fica por cima da entrada */
+    $('pwdBox').style.display='flex'; $(nova?'pwdNova':'pwdAtual').focus();
+  }
+  async function doEsqueci(){
+    const msg=$('gateMsg'), email=$('gateEmail').value.trim(), b=$('gateEsqueci');
+    const diz=(c,t)=>{ msg.style.color=c; msg.textContent=t; };
+    if(!sb) return diz('#b23','Não consegui falar com o servidor. Recarregue a página.');
+    if(!email || email.indexOf('@')<0) return diz('#b23','Escreva seu e-mail no campo acima e clique de novo.');
+    b.disabled=true; diz('#64748b','Enviando...');
+    try{
+      const { error } = await comLimite(sb.auth.resetPasswordForEmail(email,
+        { redirectTo: location.origin+location.pathname }), 25000);
+      if(error) throw error;
+      diz('#0b6b4f','Se este e-mail tiver cadastro, chega em instantes um link para criar a senha nova. Veja também o spam.');
+    }catch(e){ diz('#b23','Não consegui enviar: '+(e.message||e)); }
+    finally{ b.disabled=false; }
+  }
+
   async function doTrocarSenha(){
     const msg=$('pwdMsg'), btn=$('pwdSalvar');
     const atual=$('pwdAtual').value, nova=$('pwdNova').value, nova2=$('pwdNova2').value;
     const erro=t=>{ msg.style.color='#b23'; msg.textContent=t; };
-    if(!atual||!nova||!nova2) return erro('Preencha os três campos.');
+    if((!atual && !definindoSenha)||!nova||!nova2) return erro('Preencha todos os campos.');
     if(nova.length<8)        return erro('A nova senha precisa ter ao menos 8 caracteres.');
     if(nova!==nova2)         return erro('A nova senha e a repetição não são iguais.');
     if(nova===atual)         return erro('A nova senha é igual à atual.');
     if(!session||!session.user) return erro('Sessão expirada. Entre novamente.');
 
     btn.disabled=true; btn.textContent='Salvando...';
-    msg.style.color='#64748b'; msg.textContent='Verificando a senha atual...';
+    msg.style.color='#64748b'; msg.textContent='Salvando...';
     try{
-      const { error: e1 } = await sb.auth.signInWithPassword({
-        email: session.user.email, password: atual });
-      if(e1) return erro('A senha atual está incorreta.');
+      if(!definindoSenha){
+        const { error: e1 } = await sb.auth.signInWithPassword({
+          email: session.user.email, password: atual });
+        if(e1) return erro('A senha atual está incorreta.');
+      }
 
       const { error: e2 } = await sb.auth.updateUser({ password: nova });
       if(e2) return erro('Não consegui alterar: '+e2.message);
 
       msg.style.color='#0b6b4f'; msg.textContent='✓ Senha alterada.';
       logHist('alterou a própria senha','','');
+      definindoSenha=false;
       setTimeout(function(){
         $('pwdBox').style.display='none';
         ['pwdAtual','pwdNova','pwdNova2'].forEach(function(i){ $(i).value=''; });
@@ -1798,7 +1989,8 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
 
   async function doLogout(){
     if(!sb) return;
-    await sb.auth.signOut(); session=null; meuPapel=null;
+    await sb.auth.signOut(); session=null; meuPapel=null; papelEmail=null;
+    carregado=false; fotos={}; cpfFotos={};
     $('gateEmail').value=''; $('gatePass').value=''; $('gateMsg').textContent='';
     rows=[]; cpfCarregado=false; render();   /* limpa a tela antes de reexibir a entrada */
     applyAuthUI();
@@ -1816,8 +2008,9 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
       gate.style.display = dentro ? 'none' : 'flex';
       if(entrou && !meuPapel){
         $('gateMsg').style.color='#b45309';
-        $('gateMsg').innerHTML='Sua conta ainda não tem permissão de acesso. '+
-          'Peça a um administrador para liberá-la.';
+        $('gateMsg').innerHTML = papelErro
+          ? 'Não consegui verificar sua permissão agora (falha de conexão). Confira a internet e recarregue a página.'
+          : 'Sua conta ainda não tem permissão de acesso. Peça a um administrador para liberá-la.';
       }
     }
     /* o login antigo da barra some: quem entra ja' passou pela tela */
@@ -1868,8 +2061,9 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
        token renovado). Sem este trecho a tela fica congelada no papel
        antigo — foi assim que a coluna CPF sumiu para o proprio admin. */
     if(rows.length){
-      if(isAdmin() && !cpfCarregado) loadCPF().then(render);
-      else render();
+      const redesenha=()=>{ if(!campoSujo()) render(); };   /* nao apaga o que esta sendo digitado */
+      if(isAdmin() && !cpfCarregado) loadCPF().then(redesenha);
+      else redesenha();
     }
   }
 
@@ -1878,6 +2072,7 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
        Antes o start() saia cedo quando a conexao falhava e os botoes nunca
        ganhavam listener — o "Entrar" ficava morto, sem clique e sem erro. */
     $('gateBtn').addEventListener('click',doGateLogin);
+    $('gateEsqueci').addEventListener('click',doEsqueci);
     ['gateEmail','gatePass'].forEach(id=>{
       $(id).addEventListener('keydown',e=>{ if(e.key==='Enter') doGateLogin(); });
     });
@@ -1910,21 +2105,29 @@ window.SUPABASE_CONFIG = window.SUPABASE_CONFIG || { url:"", anonKey:"" };
     }
     session = data && data.session ? data.session : null;
     await carregaPapel();
-    sb.auth.onAuthStateChange(async (_e,s)=>{
-      session=s||null; await carregaPapel(); applyAuthUI();
+    /* o setTimeout e' necessario: chamar o banco dentro deste aviso trava o
+       supabase-js (ele segura a sessao ate' o aviso terminar) */
+    sb.auth.onAuthStateChange((ev,s)=>{
+      session=s||null;
+      setTimeout(async ()=>{
+        await carregaPapel(); applyAuthUI();
+        if(ev==='PASSWORD_RECOVERY' && !definindoSenha) abreSenha(true);
+        if(meuPapel && !carregado) await load();
+      },0);
     });
     $('loginBtn').addEventListener('click',doLogin);
     $('logoutBtn').addEventListener('click',doLogout);
     $('loginPass').addEventListener('keydown',e=>{ if(e.key==='Enter') doLogin(); });
-    $('pwdAbrir').addEventListener('click',()=>{
-      $('pwdMsg').textContent='';
-      ['pwdAtual','pwdNova','pwdNova2'].forEach(i=>{ $(i).value=''; });
-      $('pwdBox').style.display='flex'; $('pwdAtual').focus();
-    });
+    $('pwdAbrir').addEventListener('click',()=>abreSenha(false));
     $('pwdFechar').addEventListener('click',()=>{ $('pwdBox').style.display='none'; });
     $('pwdSalvar').addEventListener('click',doTrocarSenha);
     $('pwdNova2').addEventListener('keydown',e=>{ if(e.key==='Enter') doTrocarSenha(); });
     applyAuthUI();
+    if(linkEmail.senha && session) abreSenha(true);
+    else if((linkEmail.senha || linkEmail.erro) && !session){
+      $('gateMsg').style.color='#b23';
+      $('gateMsg').textContent='Este link venceu ou já foi usado. Escreva seu e-mail e clique em "Esqueci minha senha" para receber outro.';
+    }
     if(meuPapel) await load();   /* sem perfil a API nao devolve nada mesmo */
   }
 
@@ -2386,6 +2589,7 @@ async function benefProcessaPdf(file){
   if(benefProcessando) return;
   benefSyncDatas();
   var ini=$('benefIni').value, fim=$('benefFim').value, base=+$('benefBase').value;
+  if(!/^\d{4}-\d{2}$/.test($('benefRef').value)){ benefMsg('Informe o <b>mês do benefício</b>.',true); return; }
   if(!ini){ benefMsg('Informe o <b>início da apuração</b> (dia 16 do mês).',true); return; }
   if(!fim){ benefMsg('Não foi possível calcular o fim da apuração. Confira a data de início.',true); return; }
   if(!base || base<1){ benefMsg('Informe os <b>dias úteis do mês</b> (preenchimento manual obrigatório).',true); return; }
@@ -2458,7 +2662,6 @@ async function benefProcessaPdf(file){
     benefProgFim(); fimProc();
     return;
   }
-  var naoLidos=0;
 
   /* afastados (status do cadastro): o espelho pode mostrar jornada normal com
      abono gerencial, mas o RH nao paga beneficio. Zera e registra pendencia. */
@@ -2471,20 +2674,45 @@ async function benefProcessaPdf(file){
   var linhas=[], vistos={};
   benefProg(75,'Interpretando os registros de ponto...');
   await benefTick();
+  /* 1a passada: junta os blocos da mesma matricula. O espelho de uma pessoa pode
+     ocupar mais de uma pagina; antes o 2o bloco era descartado calado (V 3.21).
+     Bloco que tem dias mas nao tem cabecalho legivel vira pendencia. */
+  var fichas=[], porFicha={}, avisosLeitura=[];
   for(var bi=1; bi<blocos.length; bi++){
     if(bi%10===0){
       benefProg(75+(bi/blocos.length)*17,'Interpretando registros ('+bi+'/'+(blocos.length-1)+')...');
       await benefTick();
     }
     var p = blocos[bi];
+    var diasBl=[], re=/^(\d{2}\/\d{2}\/\d{4})\s+(\S{3})\s+(.*)$/gm, mm;
+    while((mm=re.exec(p))!==null) diasBl.push([mm[1],mm[2],mm[3]]);
     /* cabecalho: NOME MATRICULA(6) ADMISSAO FUNCAO na mesma linha.
        Sem fallback frouxo: se nao casar, registra e pula (nao inventa dados). */
     var m = p.match(/^\s*(.+?)\s+(\d{6})\s+(\d{2}\/\d{2}\/\d{4})\s+(.+?)\s*$/m);
-    if(!m){ naoLidos++; continue; }
-    var nome=m[1].trim(), mat=m[2], adm=m[3], func=m[4].trim();
-    if(/Funcion|Admiss|Departamento|CNPJ|Empresa/i.test(nome)){ naoLidos++; continue; }
-    var dias=[], re=/^(\d{2}\/\d{2}\/\d{4})\s+(\S{3})\s+(.*)$/gm, mm;
-    while((mm=re.exec(p))!==null) dias.push([mm[1],mm[2],mm[3]]);
+    if(!m || /Funcion|Admiss|Departamento|CNPJ|Empresa/i.test(m[1])){
+      if(diasBl.length){
+        var inicioBl=(p.split('\n').map(function(s){return s.trim();}).filter(Boolean)[0]||'').slice(0,80);
+        avisosLeitura.push('Bloco '+bi+' do PDF (dias '+diasBl[0][0]+' a '+diasBl[diasBl.length-1][0]+
+          ', começa com "'+inicioBl+'") não foi lido: não achei nome, matrícula e admissão na mesma linha.');
+      }
+      continue;
+    }
+    var fic=porFicha[m[2]];
+    if(!fic){
+      fic=porFicha[m[2]]={nome:m[1].trim(), mat:m[2], adm:m[3], func:m[4].trim(), dias:[], lidos:{}, conflito:[]};
+      fichas.push(fic);
+    }
+    var destePasso={};
+    diasBl.forEach(function(x){
+      if(fic.lidos[x[0]]===undefined){ fic.dias.push(x); destePasso[x[0]]=x[2]; }
+      else if(fic.lidos[x[0]]!==x[2]) fic.conflito.push(x[0]);
+    });
+    Object.keys(destePasso).forEach(function(k){ fic.lidos[k]=destePasso[k]; });
+  }
+
+  for(var fi=0; fi<fichas.length; fi++){
+    var nome=fichas[fi].nome, mat=fichas[fi].mat, adm=fichas[fi].adm,
+        func=fichas[fi].func, dias=fichas[fi].dias;
 
     var licDias=0;
     dias.forEach(function(x){
@@ -2493,6 +2721,11 @@ async function benefProcessaPdf(file){
 
     var c={S:0,D:0,FR:0,F:0,A:0,AFS:0,FA:0,FE:0,E:0,IN:0,C:0};
     var ocor=[], extras=[], suspeitos=[], atestComp=[];
+    if(!dias.some(function(x){ return noPeriodo[benefIsoDe(x[0])]; }))
+      suspeitos.push('nenhum dia do período foi lido no espelho desta pessoa. Confira antes de pagar');
+    fichas[fi].conflito.forEach(function(d){
+      suspeitos.push(d+' — o dia aparece duas vezes no PDF com marcações diferentes. Valeu a primeira');
+    });
     dias.forEach(function(x){
       var iso=benefIsoDe(x[0]); if(!noPeriodo[iso]) return;
       var cod=benefCodigo(x[1], x[2], licDias, !!feriados[iso]);
@@ -2506,13 +2739,13 @@ async function benefProcessaPdf(file){
       var absurdo = em > BENEF_EXTRA_MAX;
       var tm = benefTrabMin(x[2]);
       var trabAbsurdo = tm > BENEF_TRAB_MAX;
-      if(em>=limiar && !ehFds && !absurdo) extras.push(iso);
-      /* ramo novo, somado ao de cima e nunca no lugar dele: feriado, sabado ou
-         domingo com 11h ou mais trabalhadas tambem ganha a janta. Fica como
-         'else if' so' para nao empilhar o mesmo dia duas vezes na lista. */
+      if(em>=limiar && !ehFds && !ehFer && !absurdo) extras.push(iso);
+      /* feriado, sabado ou domingo: vale so' o criterio de 11h trabalhadas. Ate a
+         V 3.20 o feriado tambem passava na regra de cima e dava janta com 4h. */
       else if((ehFds||ehFer) && benefTrabalhou(x[2]) && tm >= BENEF_FDS_MIN_TRAB && !trabAbsurdo)
         extras.push(iso);
-      if(absurdo) suspeitos.push(x[0]+' — extra de '+Math.floor(em/60)+'h'+
+      /* so' em dia util: no fim de semana a jornada inteira pode vir como extra */
+      if(absurdo && !ehFds && !ehFer) suspeitos.push(x[0]+' — extra de '+Math.floor(em/60)+'h'+
         String(em%60).padStart(2,'0')+', acima do teto de '+
         Math.floor(BENEF_EXTRA_MAX/60)+'h. O dia continua valendo, mas não entrou '+
         'no adicional de 3h');
@@ -2528,12 +2761,12 @@ async function benefProcessaPdf(file){
     else dias_beneficio = Math.max(0, base + c.S + c.D + c.FR - c.F - c.A - c.FA);
     if(ehAfast && c.IN===0){ c.IN = ocor.filter(function(o){return o.codigo;}).length || 1; }
 
-    if(vistos[mat]) continue;
     vistos[mat]=true;
     linhas.push({matricula:mat, nome:nome, funcao:func, admissao:benefIsoDe(adm),
       sabados:c.S, domingos:c.D, feriados:c.FR, faltas:c.F, atestados:c.A,
       atestados_fds:c.AFS, faltas_abonadas:c.FA, ferias:c.FE, exames:c.E, inss:c.IN,
       dias_beneficio:dias_beneficio, dias_extra_3h:extras.length,
+      afastado:ehAfast,
       _ocor:ocor, _extras:extras, _suspeitos:suspeitos, _atestComp:atestComp});
   }
 
@@ -2554,6 +2787,11 @@ async function benefProcessaPdf(file){
     return !isDesligado(r);
   }) : [];
   var porMat={}; ativos.forEach(function(r){ var k=chaveMat(r.codigo); if(k) porMat[k]=r; });
+
+  avisosLeitura.forEach(function(a){
+    pend.push({matricula:'', nome:'(bloco não lido)', tipo:'ERRO_PONTO', descricao:a,
+      acao_sugerida:'Achar a pessoa no PDF e lançar na mão, ou pedir o espelho de novo ao DP.'});
+  });
 
   linhas.forEach(function(l){
     if(cruza && !porMat[l.matricula]){
@@ -2586,7 +2824,19 @@ async function benefProcessaPdf(file){
 
   ativos.forEach(function(r){
     var mat = chaveMat(r.codigo) || null;
-    if(mat && !vistos[mat]){
+    if(!mat){
+      pend.push({matricula:'', nome:r.nome||'', tipo:'SEM_CADASTRO',
+        descricao:'Ficha ativa sem código no cadastro: não dá para cruzar com o espelho, então ficou fora da apuração.',
+        acao_sugerida:'Preencher o código na aba Todos os colaboradores e reimportar o espelho.'});
+      return;
+    }
+    if(porMat[mat]!==r){
+      pend.push({matricula:mat, nome:r.nome||'', tipo:'SEM_CADASTRO',
+        descricao:'Há duas fichas ativas com esta mesma matrícula.',
+        acao_sugerida:'Desligar a ficha repetida na aba Todos os colaboradores.'});
+    }
+    if(!vistos[mat]){
+      vistos[mat]=true;
       /* sem espelho no periodo = nao estava no contrato na epoca.
          Entra na planilha com 0 dias (visivel que foi conferido), nunca com a base. */
       linhas.push({matricula:mat, nome:r.nome||'', funcao:r.funcao||'', admissao:null,
@@ -2618,7 +2868,9 @@ async function benefProcessaPdf(file){
   benefMsg((BENEF_OBRAS[benefObra].auto ? 'Obra <b>'+esc(obraNome)+'</b> · ' : '')+
     '<b>'+linhas.length+' colaboradores</b> · total <b>'+tot+' dias</b> de benefício · '+
     tot3h+' dia(s) com 3h+ extra (R$ '+(tot3h*30)+',00 adicionais) · '+
-    pend.length+' pendência(s).');
+    pend.length+' pendência(s).'+
+    (avisosLeitura.length ? '<br><b>⚠ '+avisosLeitura.length+' bloco(s) do PDF não foram lidos.</b> Veja as pendências antes de fechar.' : ''),
+    avisosLeitura.length>0);
   $('benefSaveBtn').disabled=false; $('benefXlsxBtn').disabled=false;
   fimProc();
 }
@@ -2643,7 +2895,7 @@ function benefRender(){
     if(!grupos[p.tipo]) grupos[p.tipo]=[];
     grupos[p.tipo].push(p);
   });
-  var titulos={SEM_ESPELHO:'Sem espelho de ponto',SEM_CADASTRO:'Sem cadastro no efetivo',
+  var titulos={SEM_ESPELHO:'Sem espelho de ponto',SEM_CADASTRO:'Problema no cadastro do efetivo',
     ERRO_PONTO:'Possível erro de ponto',ADMISSAO_PARCIAL:'Admissão dentro do período',
     ATESTADO_COMPAR:'Atestado de comparecimento (não descontado)'};
   al.innerHTML = '<div class="card" style="padding:14px;margin-bottom:14px">'+
@@ -2657,8 +2909,7 @@ function benefRender(){
 }
 
 /* ---------- gravação no Supabase ---------- */
-/* trava de reentrada: o ciclo faz upsert + delete + insert em 4 tabelas.
-   Dois cliques concorrentes podem fazer o delete do 2o apagar o insert do 1o. */
+/* trava de reentrada: dois cliques seguidos nao podem gravar duas vezes */
 var benefGravando = false;
 
 async function benefGravar(){
@@ -2666,13 +2917,17 @@ async function benefGravar(){
   if(!sb || !canEdit()){ benefMsg('Faça login para gravar.',true); return; }
   if(!benefState.comp){ benefMsg('Processe um espelho antes de gravar.',true); return; }
 
-  /* competencia ja gravada? confirmar antes de sobrescrever */
+  benefGravando = true;
   var btn=$('benefSaveBtn'), txtOrig=btn?btn.textContent:'';
+  if(btn){ btn.disabled=true; btn.textContent='Gravando...'; }
   try{
+    /* competencia ja gravada? confirmar antes de sobrescrever. Se a consulta
+       falhar, para aqui: seguir apagaria a anterior sem perguntar. */
     var jaTem = await sb.from('beneficio_competencia')
       .select('id,arquivo_nome,criado_em,criado_por')
       .eq('referencia', benefState.comp.referencia)
       .eq('obra', benefState.comp.obra).maybeSingle();
+    if(jaTem.error) throw new Error('não consegui verificar se já existe apuração deste mês ('+jaTem.error.message+'). Nada foi alterado.');
     if(jaTem.data){
       var q = jaTem.data.criado_em ? new Date(jaTem.data.criado_em).toLocaleString('pt-BR') : 'data desconhecida';
       var msg = 'Já existe uma apuração gravada para '+
@@ -2682,67 +2937,37 @@ async function benefGravar(){
         'Regravar APAGA os dados anteriores e não há como desfazer.\n\nContinuar?';
       if(!confirm(msg)){ benefMsg('Gravação cancelada — os dados anteriores foram mantidos.'); return; }
     }
-  }catch(e){ /* se a checagem falhar, segue o fluxo normal */ }
-
-  benefGravando = true;
-  if(btn){ btn.disabled=true; btn.textContent='Gravando...'; }
-  benefMsg('Gravando...');
-  try{
-    var comp = Object.assign({}, benefState.comp, {
-      feriados: benefState.comp.feriados || null,
-      arquivo_nome: benefState.arquivo.nome,
-      arquivo_hash: benefState.arquivo.hash,
-      arquivo_emitido: benefState.arquivo.emitido,
-      criado_por: (session && session.user && session.user.email) || null
-    });
-    var r1 = await sb.from('beneficio_competencia')
-      .upsert(comp,{onConflict:'referencia,obra'}).select().single();
-    if(r1.error) throw r1.error;
-    var cid = r1.data.id;
-
-    await sb.from('beneficio_linha').delete().eq('competencia_id',cid);
-    await sb.from('beneficio_pendencia').delete().eq('competencia_id',cid);
-
-    var payload = benefState.linhas.map(function(l){
-      return {competencia_id:cid, matricula:l.matricula, nome:l.nome, funcao:l.funcao,
+    benefMsg('Gravando...');
+    var nOc=0;
+    var linhas = benefState.linhas.map(function(l){
+      var oc=(l._ocor||[]).filter(function(o){ return o.codigo || o.extra_minutos>0; });
+      nOc+=oc.length;
+      return {matricula:l.matricula, nome:l.nome, funcao:l.funcao,
         admissao:l.admissao, sabados:l.sabados, domingos:l.domingos, feriados:l.feriados,
         faltas:l.faltas, atestados:l.atestados, atestados_fds:l.atestados_fds,
         faltas_abonadas:l.faltas_abonadas, ferias:l.ferias, exames:l.exames, inss:l.inss,
-        dias_beneficio:l.dias_beneficio, dias_extra_3h:l.dias_extra_3h};
+        dias_beneficio:l.dias_beneficio, dias_extra_3h:l.dias_extra_3h, ocorrencias:oc};
     });
-    var r2 = await sb.from('beneficio_linha').insert(payload).select('id,matricula');
-    if(r2.error) throw r2.error;
-
-    var idPorMat={}; r2.data.forEach(function(x){ idPorMat[x.matricula]=x.id; });
-    var ocs=[];
-    benefState.linhas.forEach(function(l){
-      var lid=idPorMat[l.matricula]; if(!lid) return;
-      (l._ocor||[]).forEach(function(o){
-        if(o.codigo || o.extra_minutos>0)
-          ocs.push({linha_id:lid, data:o.data, codigo:o.codigo, extra_minutos:o.extra_minutos});
-      });
-    });
-    for(var i=0;i<ocs.length;i+=500){
-      var r3 = await sb.from('beneficio_ocorrencia').insert(ocs.slice(i,i+500));
-      if(r3.error) throw r3.error;
-    }
-    if(benefState.pendencias.length){
-      var pd = benefState.pendencias.map(function(p){
-        return {competencia_id:cid, matricula:p.matricula, nome:p.nome, tipo:p.tipo,
-          descricao:p.descricao, acao_sugerida:p.acao_sugerida};
-      });
-      var r4 = await sb.from('beneficio_pendencia').insert(pd);
-      if(r4.error) throw r4.error;
-    }
+    /* a funcao grava_beneficio roda numa transacao so' no banco: ou troca a
+       apuracao inteira, ou nao muda nada. Antes eram 5 chamadas soltas e uma
+       queda de internet no meio apagava a apuracao anterior (V 3.21). */
+    var r = await sb.rpc('grava_beneficio', { p: {
+      comp: Object.assign({}, benefState.comp, {
+        feriados: benefState.comp.feriados || null,
+        arquivo_nome: benefState.arquivo.nome,
+        arquivo_hash: benefState.arquivo.hash,
+        arquivo_emitido: benefState.arquivo.emitido }),
+      linhas: linhas, pendencias: benefState.pendencias } });
+    if(r.error) throw r.error;
     logHist('Benefícios gravados', '', '['+(benefState.obraNome||BENEF_OBRAS[benefObra].nome)+'] Competência '+benefState.comp.referencia+
-      ' · '+benefState.linhas.length+' colaboradores · arquivo '+benefState.arquivo.nome);
-    benefMsg('✓ Competência gravada na nuvem ('+benefState.linhas.length+' linhas, '+ocs.length+' ocorrências).');
+      ' · '+linhas.length+' colaboradores · arquivo '+benefState.arquivo.nome);
+    benefMsg('✓ Competência gravada na nuvem ('+linhas.length+' linhas, '+nOc+' ocorrências).');
     showFlash();
   }catch(e){
-    benefMsg('Erro ao gravar: '+(e.message||e),true);
+    benefMsg('Erro ao gravar: '+esc(e.message||e)+'<br>Se já havia uma apuração gravada, ela continua como estava.',true);
   }finally{
     benefGravando=false;
-    if(btn){ btn.disabled=false; btn.textContent=txtOrig||'☁ Gravar competência'; }
+    if(btn){ btn.disabled=!canEdit(); btn.textContent=txtOrig||'☁ Gravar competência'; }
   }
 }
 
@@ -2861,6 +3086,12 @@ async function benefGerarXlsx(){
       if(!k) return;
       var cel=ws.getCell(CL(C0+NS+i)+r);
       cel.value={formula:'COUNTIF('+rg+',"'+k+'")'};
+      /* afastado no cadastro: o espelho pode nao trazer nenhum IN na grade, e a
+         contagem daria zero — a planilha pagava a base cheia (V 3.21) */
+      if(k==='IN' && l.afastado && !(l._ocor||[]).some(function(o){ return o.codigo==='IN'; })){
+        cel.value=l.inss||1;
+        cel.note='AFASTADO no cadastro do app: benefício zerado. Se a pessoa já voltou, troque este número por 0.';
+      }
       cel.font=ARI(10); cel.fill=TOTF; cel.border=BD; cel.alignment=CT;
     });
     function soma(idx,a1,a2,a3){
@@ -2924,11 +3155,11 @@ async function benefGerarXlsx(){
   for(var rr=R0;rr<=LAST;rr++){
     for(var cc2=C0;cc2<C0+NS;cc2++){
       ws.getCell(CL(cc2)+rr).dataValidation={type:'list',allowBlank:true,
-        formulae:['"S,D,FR,F,A,AFS,FA,FE,E,IN"']};
+        formulae:['"S,D,FR,F,A,AFS,FA,FE,E,C,IN"']};
     }
   }
   [[['S','D','FR'],'FFC6E0B4'],[['F','A','FA'],'FFFF9999'],
-   [['FE','AFS'],'FFD9D9D9'],[['E'],'FFBDD7EE'],[['IN'],'FFA6A6A6']].forEach(function(g){
+   [['FE','AFS','C'],'FFD9D9D9'],[['E'],'FFBDD7EE'],[['IN'],'FFA6A6A6']].forEach(function(g){
     g[0].forEach(function(cod){
       ws.addConditionalFormatting({ref:GRID,rules:[{type:'cellIs',operator:'equal',
         formulae:['"'+cod+'"'],style:{fill:FILL(g[1])}}]});
@@ -3011,7 +3242,7 @@ async function benefGerarXlsx(){
     var cel=wl.getCell(a); cel.font=ARI(10,true,false,'FFFFFFFF');
     cel.fill=HDRF; cel.border=BD; cel.alignment=CT;
   });
-  for(var lr=4;lr<=14;lr++){
+  for(var lr=4;lr<=15;lr++){
     ['A','B','C'].forEach(function(x){ var cel=wl.getCell(x+lr); cel.border=BD; cel.font=ARI(10); });
     wl.getCell('A'+lr).alignment=CT; wl.getCell('A'+lr).font=ARI(10,true);
   }
@@ -3559,3 +3790,5 @@ function autImprimirFila(){
 })();
 
 </script>
+</body>
+</html>
